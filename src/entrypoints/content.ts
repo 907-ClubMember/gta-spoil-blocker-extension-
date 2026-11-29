@@ -160,9 +160,15 @@ export default defineContentScript({
      * the biggest part read.
      */
     const PAINT_X = 6, PAINT_Y = 12, PAINT_FIRST_MS = 50, PAINT_LOOK_MS = 150, PAINT_MAX_ELS = 600;
+    /** Ms for the one look after DOMContentLoaded, while the page has no paint entry yet: it stands between the parsed page and its first paint. */
+    const PAINT_DCL_MS = 10;
     /** The animation frame asked for the next look (0: none). */
     let paintFrame = 0;
-    /** DOMContentLoaded has run: the look runs until then (review P1 of 2ac745ef: the parser's last part comes while the page is 'interactive'). */
+    /**
+     * DOMContentLoaded has run: the look runs until then (review P1 of 2ac745ef: the parser's last part comes while the page is 'interactive'),
+     * and once more after it while the page has no paint entry yet (see askPaintLook: on a page whose first paint comes after DOMContentLoaded, what
+     * the parser put in last was painted once uncovered, the saved Bing page's right rail in 18-22 loads of 60).
+     */
     let dclSeen = document.readyState !== 'loading';
     if (!dclSeen) document.addEventListener('DOMContentLoaded', () => { dclSeen = true; }, { once: true });
     /**
@@ -569,13 +575,17 @@ export default defineContentScript({
        * read the next level down: 61 reads, 442 elements, for a 77-element page); under a point with no waiting part, the element's own
        * texts that wait (claimFor walks up only: a name put in a line read before waited 540 ms).
        */
-      const paintLook = (body: HTMLElement) => {
+      const paintLook = (body: HTMLElement, within?: number) => {
         // Nothing waits: nothing to look for (72 hit tests a frame).
-        if (!queue.size && !fresh.size && !newer.size) return;
-        const t0 = performance.now();
-        const most = performance.getEntriesByType('paint').length ? PAINT_LOOK_MS : PAINT_FIRST_MS;
-        const waits = (x: Node) => queue.has(x) || fresh.has(x) || newer.has(x);
-        const take = (x: Node) => { queue.delete(x); fresh.delete(x); newer.delete(x); };
+        if (!queue.size && !fresh.size && !newer.size && !ahead.size && !aheadRest.size) return;
+        let t0 = performance.now();
+        const most = within ?? (performance.getEntriesByType('paint').length ? PAINT_LOOK_MS : PAINT_FIRST_MS);
+        // The look with its own short time reads smaller parts: its time is checked only before a read, and one 600-element read takes ~20 ms.
+        const maxEls = within === undefined ? PAINT_MAX_ELS : BIG_READ;
+        // What the end-first look moved ahead waits too (only after DOMContentLoaded): without it the look read a moved part and the pass read
+        // it again (review P2 of 2ac745ef).
+        const waits = (x: Node) => queue.has(x) || fresh.has(x) || newer.has(x) || ahead.has(x) || aheadRest.has(x);
+        const take = (x: Node) => { queue.delete(x); fresh.delete(x); newer.delete(x); ahead.delete(x); aheadRest.delete(x); };
         const vw = window.innerWidth, vh = window.innerHeight;
         // Every hit test first, then the reads (review P2 of 2ac745ef: a read that covers dirties style, and each hit test after it laid the
         // page out again); the time is looked at before each read.
@@ -584,12 +594,15 @@ export default defineContentScript({
           const e = document.elementFromPoint(((x + 0.5) * vw) / PAINT_X, ((y + 0.5) * vh) / PAINT_Y);
           if (e && e !== body && e !== document.documentElement) hits.add(e);
         }
+        // That short time is for reads: on a big page the first hit test after DOMContentLoaded lays the whole page out (work the first paint
+        // needs anyway), which could use it all up before anything was read.
+        if (within !== undefined) t0 = performance.now();
         const done: Node[] = [];
         // A read that throws goes back to `fresh` after the look (readOrRequeue), and the look goes on.
         for (const e of hits) {
           if (performance.now() - t0 > most) return;
           if (done.some((d) => d.contains(e))) continue;
-          const n = claimFor(e, body, waits, take, PAINT_MAX_ELS);
+          const n = claimFor(e, body, waits, take, maxEls);
           if (n) {
             // The walk below only after a read that worked (review P2b of 650882c5: a part that threw twice is split into its parts, back in
             // the backlog, and the walk took them out again: nothing in it was read again).
@@ -608,6 +621,37 @@ export default defineContentScript({
           }
         }
       };
+      /** The one look after DOMContentLoaded has run (one a scan). */
+      let lookedAfterDcl = false;
+      /**
+       * A look in the next animation frame, so right before the browser paints; one asked for at a time. After DOMContentLoaded only ONE more
+       * runs, and only while there is no paint entry (Chrome adds it only after the frame was shown, so this look can run just after the first paint;
+       * a hidden tab never gets one: the flag keeps it to one), with its own short time (PAINT_DCL_MS).
+       */
+      const askPaintLook = () => {
+        // (A listener of a scan that a restart replaced must not take the one frame slot.)
+        if (scanner !== sc || paintFrame) return;
+        paintFrame = requestAnimationFrame(() => {
+          paintFrame = 0;
+          if (scanner !== sc || !document.body || document.readyState === 'complete') return;
+          const afterDcl = dclSeen;
+          if (afterDcl) {
+            if (lookedAfterDcl || performance.getEntriesByType('paint').length) return;
+            lookedAfterDcl = true;
+          }
+          // Guarded as a pass's own steps are (see step): a throw reaches the browser once a scan (review P2b of 650882c5: a hit test that
+          // threw in every frame sent an error each), and still asks for the pass.
+          const before = handled;
+          try {
+            step('look', () => paintLook(document.body, afterDcl ? PAINT_DCL_MS : undefined), () => afterThrow(handled > before));
+          } finally {
+            flushBack();
+          }
+        });
+      };
+      // The parser's last part: asked for at DOMContentLoaded too, for a page whose last frame already ran (a frame asked for before it that
+      // is still waiting serves as the one look).
+      if (!dclSeen) document.addEventListener('DOMContentLoaded', askPaintLook, { once: true });
       /** Reads `n` if it is still in the page. */
       /**
        * `read` in the backlog's loops (a pass, the page watcher's slice; `handled` counts them). A read that throws does not end the loop: its node
@@ -1220,22 +1264,7 @@ export default defineContentScript({
         // in an animation frame (all that was parsed by then; the parser hands thousands of nodes a callback: a box for each cost 14-28 ms
         // and missed the nav; a look in every callback put first paint up to 270 ms later).
         // Until DOMContentLoaded (also while 'interactive': the parser's last part), never after load.
-        if (parsedEls > 0 && !dclSeen && document.readyState !== 'complete' && !paintFrame) {
-          paintFrame = requestAnimationFrame(() => {
-            paintFrame = 0;
-            // Not after DOMContentLoaded either (review P2 of 2ac745ef): the end-first look has moved parts ahead by then (ahead, aheadRest), which
-            // this look does not see waiting, and it read them twice.
-            if (scanner !== sc || !document.body || document.readyState === 'complete' || dclSeen) return;
-            // Guarded as a pass's own steps are (see step): a throw reaches the browser once a scan (review P2b of 650882c5: a hit test that
-            // threw in every frame sent an error each), and still asks for the pass.
-            const before = handled;
-            try {
-              step('look', () => paintLook(document.body), () => afterThrow(handled > before));
-            } finally {
-              flushBack();
-            }
-          });
-        }
+        if (parsedEls > 0 && !dclSeen && document.readyState !== 'complete') askPaintLook();
         if (!waiting) return drain();
         const small = added > 0 && added <= FRESH_MAX_NODES;
         if (sliceOpen && performance.now() - sliceAt > SLICE_TASK_MS) {

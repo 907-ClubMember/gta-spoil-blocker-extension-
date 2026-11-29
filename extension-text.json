@@ -479,8 +479,8 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
-    "v0_1_20": [
-      "When you scroll down a long page, what is about to come into view is now checked first, so names there are covered much sooner."
+    "v0_1_21": [
+      "Bing: a listed name in the right-hand panel no longer shows uncovered for a moment while the page loads."
     ],
     "v0_1_16": [
       "Covered text can no longer show its name in a hover tooltip on links and buttons inside comments and replies.",

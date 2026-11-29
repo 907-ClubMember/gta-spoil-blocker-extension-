@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.21
+
+### Highlights
+
+- Bing: a listed name in the right-hand panel no longer shows uncovered for a moment while the page loads.
+
+### Fixes
+
+#### Bing
+- Bing: a listed name in the right-hand panel no longer shows uncovered for a moment while the page loads.
+
+### Known issue
+
+- Text far below the visible area (for example far down a long thread) can be covered later than before unless you scroll to it.
+- On very slow computers, if you keep scrolling through a very long Reddit page, some names can be covered later than in version 0.1.19. In some of our tests, with the computer slowed to a quarter of its speed, the slowest cover took about 5 to 11 seconds, compared with about 2 to 4 seconds before. This began in version 0.1.20.
+- In our tests on a saved IGN page, the first view of the page appeared about 0.03 seconds later than in version 0.1.20.
+
 ## 0.1.20
 
 ### Highlights
