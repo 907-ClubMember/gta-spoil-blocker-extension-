@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.1.22
+
+### Highlights
+
+- A pop-up window, pop-over or full-screen item inside a covered post is now blurred too; before, it could show through clearly.
+- YouTube: the video that starts by itself at the top of a channel page is now covered like its thumbnail would be.
+
+### Fixes
+
+#### All sites
+- A pop-up window, pop-over or full-screen item inside a covered post is now blurred too; before, it could show through clearly.
+
+#### YouTube
+- YouTube: the video that starts by itself at the top of a channel page is now covered like its thumbnail would be.
+
+### Known issue
+
+- Text far below the visible area (for example far down a long thread) can be covered later than before unless you scroll to it.
+- On very slow computers, if you keep scrolling through a very long Reddit page, some names can be covered later than in version 0.1.19. In some of our tests, with the computer slowed to a quarter of its speed, the slowest cover took about 5 to 11 seconds, compared with about 2 to 4 seconds before. This began in version 0.1.20.
+- In our tests on a saved IGN page, the first view of the page appeared about 0.03 seconds later than in version 0.1.20.
+- On a few unusually built pages, a pop-up window or pop-over inside a covered post can still show clearly.
+- On a YouTube channel page, if a listed name appears over the featured video after the video was already covered, pressing Show on the video also shows that name.
+- On a YouTube channel page, the featured video can stay covered after you move to another channel without reloading the page.
+
 ## 0.1.21
 
 ### Highlights

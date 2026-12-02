@@ -479,8 +479,9 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
-    "v0_1_21": [
-      "Bing: a listed name in the right-hand panel no longer shows uncovered for a moment while the page loads."
+    "v0_1_22": [
+      "A pop-up window, pop-over or full-screen item inside a covered post is now blurred too; before, it could show through clearly.",
+      "YouTube: the video that starts by itself at the top of a channel page is now covered like its thumbnail would be."
     ],
     "v0_1_16": [
       "Covered text can no longer show its name in a hover tooltip on links and buttons inside comments and replies.",

@@ -1,6 +1,6 @@
 import { accountKeys, accountWords } from '../accounts';
 import { Matcher, labelFor } from '../matcher';
-import { Scanner, giveBackFilter, giveBackMedia, guardBars, shadowRoots, syncReaders } from '../content/scanner';
+import { Scanner, giveBackFilter, giveBackMedia, guardBars, shadowRoots, syncReaders, preTop, topMatters, topTouched } from '../content/scanner';
 import { activeList, builtinList } from '../list/store';
 import { CATEGORIES, type SpoilerList } from '../types';
 import { shapeTerms } from '../levels';
@@ -318,6 +318,8 @@ export default defineContentScript({
     let scrollTimer: number | undefined;
     /** Takes the running scan's scroll listeners off (see stop). */
     let unlisten: (() => void) | null = null;
+    /** Takes the running scan's top-layer listeners off (see stop). */
+    let untop: (() => void) | null = null;
     const sliceEnd = new MessageChannel();
     sliceEnd.port1.onmessage = () => {
       sliceLeft = FRESH_BUDGET_MS;
@@ -394,6 +396,8 @@ export default defineContentScript({
       scrollTimer = undefined;
       unlisten?.();
       unlisten = null;
+      untop?.();
+      untop = null;
       urgent = new Set();
       changed = new Set();
       frontAt = new WeakMap();
@@ -525,9 +529,39 @@ export default defineContentScript({
         characterData: true,
         attributes: true,
         // Discord's GIF video gets its aria-label after it is added: there only, a late label is read too.
-        attributeFilter: ['src', 'srcset', 'alt', 'poster', ...(rule?.name === 'Discord' ? ['aria-label'] : []), ...(accounts.size ? ['href'] : [])],
+        // A dialog's open attribute: one opened inside a cover is covered in the top layer before it is drawn (syncTop, see the watcher).
+        attributeFilter: ['src', 'srcset', 'alt', 'poster', 'open', ...(rule?.name === 'Discord' ? ['aria-label'] : []), ...(accounts.size ? ['href'] : [])],
       };
-      const sc = new Scanner(document, matcher, { onShadowRoot: (r) => observer?.observe(r, watchOpts), hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, panels: site?.panels, cardCap: site?.cardCap, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
+      // A popover opening (beforetoggle comes just before it is shown: the look runs in the next animation frame, after it opens and before
+      // that frame is drawn; a microtask ran too early when the browser opened it, from its button, with no script on the stack), and the
+      // fullscreen element changing (fired before the frame's callbacks). Our own popovers (the tip, a top bar) are left out.
+      // Toggle events stay inside a shadow root: each root found is listened to as well. Taken off by stop().
+      const onToggle = (e: Event) => {
+        const t = e.target as Element;
+        const opening = (e as Event & { newState?: string }).newState !== 'closed';
+        if (t.closest?.('.gsb-tip, .gsb-bar') || !topMatters(t, opening)) return;
+        // Covered at once (a popover opened inside an animation frame is painted in that frame); the look below gives it its bar.
+        if (opening) preTop(t);
+        requestAnimationFrame(() => { if (scanner === sc) syncReaders(document, new Set([t])); });
+      };
+      const onFull = () => { if (scanner === sc) syncReaders(document); };
+      // A modal opened in a shadow root not known yet (put on its host after the post was covered): its open attribute is not watched
+      // there, but opening it moves the focus into it. Only a root not known yet costs a look.
+      const onFocus = (e: Event) => {
+        const t = e.composedPath()[0];
+        if (scanner !== sc || !(t instanceof Element) || t.getRootNode() === document || !sc.noteRootsAround(t)) return;
+        queueMicrotask(() => { if (scanner === sc) syncReaders(document, undefined, true); });
+      };
+      const toggleRoots: (Document | ShadowRoot)[] = [document];
+      document.addEventListener('beforetoggle', onToggle, true);
+      document.addEventListener('fullscreenchange', onFull, true);
+      document.addEventListener('focusin', onFocus, true);
+      untop = () => {
+        for (const r of toggleRoots) r.removeEventListener('beforetoggle', onToggle, true);
+        document.removeEventListener('fullscreenchange', onFull, true);
+        document.removeEventListener('focusin', onFocus, true);
+      };
+      const sc = new Scanner(document, matcher, { onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.push(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
       scanner = sc;
       // A title swapped before this start (the tab shows our label): the new scan reads the page's own one.
       if (isTop && shownTitle !== null && document.title === shownTitle) sc.setRealTitle(realTitle, shownTitle);
@@ -552,7 +586,8 @@ export default defineContentScript({
       // Read the whole page without error: a later failed start falls back to this list.
       goodList = list;
       sc.quiet();
-      syncReaders(document);
+      // Once per start, the whole page for a dialog or popover opened before it was watched (syncTop).
+      syncReaders(document, undefined, true);
       let synced = sc.changes;
       guardTitle();
       tellCount();
@@ -1322,6 +1357,11 @@ export default defineContentScript({
         // go (never raised in a later callback).
         let t: { e: unknown } | undefined;
         try {
+          // A dialog opened or closed: covered or given back in the top layer now, before the frame is drawn (syncTop).
+          let opened: Set<Element> | undefined;
+          for (const m of muts) if (m.attributeName === 'open' && (m.target as Element).tagName === 'DIALOG' && topMatters(m.target as Element, (m.target as Element).hasAttribute('open'))) (opened ??= new Set()).add(m.target as Element);
+          // ...or one we know was taken off the page or moved while open.
+          if (scanner && (opened || topTouched(muts))) syncReaders(document, opened);
           onChanges(muts);
           ok = true;
         } finally {

@@ -288,6 +288,14 @@ const HIDDEN = '[data-gsb], [data-gsb-revealed], .gsb-bar';
 export const COVERS = (mode: HideMode): string =>
   `[data-gsb="${mode}"]:not([data-gsb-own],[data-gsb-keep]),[data-gsb="${mode}"][data-gsb-own]>:not([data-gsb-in],.gsb-bar),[data-gsb="${mode}"][data-gsb-keep]>:not([data-gsb-kept],[data-gsb-via],.gsb-bar),[data-gsb="${mode}"][data-gsb-keep] [data-gsb-via]>:not([data-gsb-kept],[data-gsb-via],.gsb-bar),[data-gsb-in="${mode}"]>:not([data-gsb-in],.gsb-bar),[data-gsb-under="${mode}"],[data-gsb-hold="${mode}"]`;
 
+/** On an open top-layer element inside a cover (a modal dialog, an open popover, the fullscreen element): that cover's mode (syncTop). */
+const TOP_ATTR = 'data-gsb-top';
+/**
+ * On the cover holding an open modal (syncTop): blur, it carries no reader marks (the modal makes the rest of the page inert, and the
+ * modal's own content is marked instead); collapsed or removed, it is drawn as a box of no size so the modal can show.
+ */
+const TOP_HOLD = 'data-gsb-tophold';
+
 const BLUR_CSS: Record<BlurStrength, string> = {
   light: 'filter:blur(6px)',
   medium: 'filter:blur(14px)',
@@ -360,7 +368,23 @@ ${COVERS('collapse')},${COVERS('remove')}{display:none!important}
 .gsb-bar[data-gsb-icon]{width:20px;height:20px;min-width:0;margin:2px 0;padding:0;border-radius:50%;font-size:0;opacity:1;overflow:visible;
  background:#23262a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M4 4l16 16'/%3E%3C/svg%3E") center/14px no-repeat}
 ${PEEK},${PEEK} :not(${PEEK} [data-gsb],${PEEK} [data-gsb] *){filter:none!important;clip-path:none!important;pointer-events:auto!important${blur === 'solid' ? ';box-shadow:none!important' : ''}}
-${layersCss(layers, blur)}`;
+${layersCss(layers, blur)}
+/* An open top-layer element inside a cover (syncTop): no ancestor's filter or display reaches the top layer. Blurred, it gets a cover of
+   its own. Collapsed or removed, the cover holding a modal one is drawn as a box of no size, so the modal (which blocks the page) can
+   show its bar, nothing else. The bar is a top-layer box of its own (a filter on the element would blur a child). */
+/* The element itself is hidden (visibility): a reader gets neither its name (aria-labelledby to its own words) nor words put straight
+   into it, which no mark can reach. Blurred, what it holds is still drawn under its blur (hidden from readers by syncReaders). */
+[${TOP_ATTR}]{visibility:hidden!important}
+[${TOP_ATTR}="blur"]>*{visibility:visible!important}
+[${TOP_ATTR}="blur"]{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
+${`[${TOP_HOLD}="collapse"]`.repeat(4)},${`[${TOP_HOLD}="remove"]`.repeat(4)}{display:block!important;position:fixed!important;left:0!important;top:0!important;width:0!important;height:0!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;overflow:hidden!important;visibility:hidden!important;contain:strict!important}
+:is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"]){min-width:16em!important;min-height:3em!important}
+:is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"])>:not(.gsb-top){display:none!important}
+/* A bar of a cover inside it (its own words covered on their own) is blurred with it: one bar shows, the top-layer one. */
+[${TOP_ATTR}] .gsb-bar:not(.gsb-top){visibility:hidden!important}
+${'.gsb-bar.gsb-top'.repeat(3)}{position:fixed!important;margin:0!important;pointer-events:auto!important;filter:none!important;visibility:visible!important}
+.gsb-bar.gsb-top:not(:popover-open){display:none!important}
+.gsb-bar[data-gsb-behind]{visibility:hidden!important}`;
 export const CSS = cssFor('medium');
 
 /** Inline filters taken off covered elements (Scanner.keepBlur), kept across restarts: each start makes a new Scanner. */
@@ -378,11 +402,15 @@ export function giveBackFilter(el: Element): void {
  * Screen readers skip exactly what is blurred (the cover selector itself), so a hidden spoiler is never read out; collapsed and
  * removed covers are off the page already. Only marks it set itself are taken back (data-gsb-aria), never the page's own.
  */
-export function syncReaders(doc: Document): void {
+export function syncReaders(doc: Document, reopened?: Set<Element>, everywhere = false): void {
+  syncTop(doc, reopened, everywhere);
   const blurred = COVERS('blur');
+  // A modal open inside a blurred cover: its own content is what is covered for a reader (never its bar); the cover around it is not
+  // marked, or the bar in the modal could not be reached (the modal makes the rest of the page inert by itself).
+  const topKid = (el: Element) => !el.classList.contains('gsb-bar') && !!el.parentElement?.hasAttribute(TOP_ATTR) && isTop(el.parentElement, `[${TOP_ATTR}="blur"]:modal`);
   // Inert as well, so links and buttons in a blurred post cannot be reached with the keyboard; lifted while peeking.
-  const covered = (el: Element) => el.matches(blurred) && !peeked(el);
-  const marks = '[data-gsb="blur"], [data-gsb-in="blur"], [data-gsb-under="blur"], [data-gsb-hold="blur"]';
+  const covered = (el: Element) => (el.matches(blurred) && !peeked(el) && el.getAttribute(TOP_HOLD) !== 'blur') || topKid(el);
+  const marks = `[data-gsb="blur"], [data-gsb-in="blur"], [data-gsb-under="blur"], [data-gsb-hold="blur"], [${TOP_ATTR}="blur"]`;
   for (const r of [doc, ...shadowRoots()]) {
     // One pass over the page. Whatever the cover selector matches carries one of these marks itself or is a child of one:
     // a quick attribute search and a check of those few, instead of running the long selector over the whole page.
@@ -400,6 +428,168 @@ export function syncReaders(doc: Document): void {
         el.setAttribute('data-gsb-aria', '');
       }
     });
+  }
+  if (topFocus) {
+    const t = topFocus as HTMLElement;
+    topFocus = null;
+    const first = t.querySelector<HTMLElement>('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    (first ?? t).focus?.({ preventScroll: true });
+  }
+}
+
+/** The parent along the flat tree (a slotted element's slot, a shadow root's host). */
+const flatUp = (e: Element): Element | null => e.assignedSlot ?? e.parentElement ?? ((e.parentNode as ShadowRoot | null)?.host ?? null);
+const COVER_MODES: HideMode[] = ['blur', 'collapse', 'remove'];
+/** `e.matches(sel)` for the top-layer states, false where the engine does not know them (an older browser, the test DOM). */
+const isTop = (e: Element, sel: string): boolean => {
+  try {
+    return e.matches(sel);
+  } catch {
+    return false;
+  }
+};
+/** The bar shown for an open top-layer element inside a cover, by element; made by the running scanner (topMaker). */
+const TOP_BARS = new Map<Element, { bar: HTMLElement; owner: Scanner; behind: HTMLElement | null }>();
+let topMaker: Scanner | null = null;
+/** An element whose bar had the focus when it went (shown from it with the keyboard): the focus goes into it once its reader marks are
+ *  off, with no scroll. A press of the pointer moves nothing (the site's focus handlers do not run). */
+let topFocus: Element | null = null;
+/** Top bars pressed from the keyboard (a click with no point). */
+const KEYED_BARS = new WeakSet<Element>();
+/**
+ * The site took the bar out of an open top-layer element (its content built again, or wrapped with the bar in a new box): it is made again
+ * at once a few times, then at most once a second while the site keeps at it (a look is asked for then), and the count starts over once
+ * the site has left it alone for a while. Meanwhile the post's own bar is not marked behind.
+ */
+const TOP_REMADE = new Map<Element, { n: number; at: number; timer?: number }>();
+const REMAKE_QUICK = 3;
+const REMAKE_GAP_MS = 1000;
+const REMAKE_QUIET_MS = 3000;
+/** Top-layer elements seen opening (the watchers in content.ts, one search at each start) and the elements carrying our marks: syncTop
+ *  looks at these only, never the whole page. */
+const TOP_SEEN = new Set<Element>();
+const TOP_MARKED = new Set<Element>();
+
+const COVER_SELS = COVER_MODES.map((mode) => [mode, COVERS(mode)] as const);
+/** The nearest cover on `t` or around it along the flat tree, its mode, and whether it is peeked (held open). On `t` itself: a dialog that
+ *  is the part covered (a child of a data-gsb-in wrapper) is blurred by its own cover, but its post's bar is behind it. */
+function coverAround(t: Element): { el: Element; mode: HideMode; peek: boolean } | null {
+  for (let x: Element | null = t; x; x = flatUp(x)) {
+    for (const [mode, sel] of COVER_SELS) if (x.matches(sel)) return { el: x, mode, peek: peeked(x) };
+  }
+  return null;
+}
+
+/** A popover about to open inside a blurred cover (its beforetoggle): covered now, so the frame it is first painted in shows it covered (one
+ *  the site opens inside an animation frame is painted in that frame, before a look in the next one). syncTop then gives it its bar. */
+export function preTop(t: Element): void {
+  const c = coverAround(t);
+  if (!c || c.peek || c.mode !== 'blur') return;
+  t.setAttribute(TOP_ATTR, 'blur');
+  TOP_MARKED.add(t);
+  TOP_SEEN.add(t);
+}
+
+/** Whether page changes took away or put in a top-layer element we know (seen opening, or carrying our marks or bar): a modal removed
+ *  while open (no close) leaves our marks unless syncTop runs, and one moved while open (moveBefore keeps it modal) may now be in a cover.
+ *  Free while we know of none. */
+export function topTouched(muts: MutationRecord[]): boolean {
+  if (!TOP_SEEN.size && !TOP_MARKED.size && !TOP_BARS.size) return false;
+  const known = [...TOP_SEEN, ...TOP_MARKED, ...TOP_BARS.keys()];
+  for (const m of muts) {
+    if (m.type !== 'childList') continue;
+    // The content of a covered one changed (built again: our bar may have gone with the old content; new children need marks).
+    if ((m.target as Element).hasAttribute?.(TOP_ATTR)) return true;
+    for (const list of [m.removedNodes, m.addedNodes]) {
+      for (const n of list) if (n.nodeType === 1 && known.some((t) => n === t || n.contains(t))) return true;
+    }
+  }
+  return false;
+}
+
+/** A dialog or popover opening or closing (`opening`): kept in view for syncTop while open (a cover can come around it later), and whether
+ *  it is ours to look at now: one inside a cover, or one carrying our marks or bar. A site's own tooltips and menus elsewhere cost this
+ *  walk up the page only. */
+export function topMatters(t: Element, opening: boolean): boolean {
+  if (opening) TOP_SEEN.add(t);
+  else TOP_SEEN.delete(t);
+  return TOP_BARS.has(t) || TOP_MARKED.has(t) || !!coverAround(t);
+}
+
+/**
+ * A modal dialog, an open popover or the fullscreen element is drawn in the top layer, where a cover around it does not reach: blurred,
+ * it was drawn sharp; collapsed or removed, it was not drawn but a modal still blocked the page. Such an element inside a cover gets a
+ * cover of its own (TOP_ATTR), the cover holding a modal one is marked (TOP_HOLD), and the running scanner gives it a bar in the top layer
+ * that shows the cover's post. Derived from the state each time, like syncReaders, and only our own marks are taken back. It looks at the
+ * elements seen opening (`reopened`: just opened again, their bar goes back on top, as the top layer is drawn in the order things opened)
+ * and, with `everywhere` (a start), searches the page once for ones opened before it watched.
+ */
+export function syncTop(doc: Document, reopened?: Set<Element>, everywhere = false): void {
+  if (everywhere) {
+    for (const r of [doc, ...shadowRoots()]) for (const e of r.querySelectorAll('dialog[open], [popover]')) if (isTop(e, ':modal, :popover-open')) TOP_SEEN.add(e);
+  }
+  for (const e of reopened ?? []) TOP_SEEN.add(e);
+  let f: Element | null = doc.fullscreenElement ?? null;
+  while (f?.shadowRoot?.fullscreenElement) f = f.shadowRoot.fullscreenElement;
+  if (f) TOP_SEEN.add(f);
+  const open = new Set<Element>();
+  for (const e of TOP_SEEN) {
+    if (e.isConnected && isTop(e, ':modal, :popover-open, :fullscreen') && !e.matches('.gsb-tip, .gsb-bar')) open.add(e);
+    else TOP_SEEN.delete(e);
+  }
+  const live = new Map<Element, { el: Element; mode: HideMode; peek: boolean }>();
+  for (const t of open) {
+    const c = coverAround(t);
+    // A popover in a collapsed or removed post has no box and blocks nothing.
+    if (c && (c.mode === 'blur' || isTop(t, ':modal, :fullscreen'))) live.set(t, c);
+  }
+  const holds = new Map<Element, string>();
+  for (const [t, c] of live) if (!c.peek && (c.mode !== 'blur' || isTop(t, ':modal'))) holds.set(c.el, c.mode);
+  // Collapsed or removed, a post held for its modal is drawn: another open popover or dialog in it would be drawn too (the top layer
+  // escapes the post's box), so it gets the same hidden cover, with no bar of its own.
+  const quiet = new Map<Element, string>();
+  if ([...holds.values()].some((m) => m !== 'blur')) {
+    for (const t of open) {
+      if (live.has(t)) continue;
+      for (let x = flatUp(t); x; x = flatUp(x)) {
+        const m = holds.get(x);
+        if (m && m !== 'blur') { quiet.set(t, m); break; }
+      }
+    }
+  }
+  for (const e of TOP_MARKED) {
+    const c = live.get(e);
+    if (e.hasAttribute(TOP_ATTR) && (!c || c.peek) && !quiet.has(e)) e.removeAttribute(TOP_ATTR);
+    if (e.hasAttribute(TOP_HOLD) && !holds.has(e)) e.removeAttribute(TOP_HOLD);
+    if (!e.hasAttribute(TOP_ATTR) && !e.hasAttribute(TOP_HOLD)) TOP_MARKED.delete(e);
+  }
+  for (const [t, tb] of TOP_BARS) {
+    // Where it was put (right in the modal, else at the page's root): a bar the site wrapped in a box of its own is inert there.
+    const home = tb.bar.parentElement === (isTop(t, ':modal') ? t : doc.documentElement);
+    if (live.has(t) && tb.owner === topMaker && tb.bar.isConnected && home) continue;
+    // Taken out by the site: made again below (topBar), soon enough (TOP_REMADE).
+    if (live.has(t) && tb.owner === topMaker) {
+      // The entry is kept and changed in place: a look asked for by its timer still finds it.
+      const r = TOP_REMADE.get(t);
+      const now = Date.now();
+      if (!r) TOP_REMADE.set(t, { n: 1, at: now });
+      else {
+        r.n = now - r.at < REMAKE_QUIET_MS ? r.n + 1 : 1;
+        r.at = now;
+      }
+    }
+    // Shown from this bar with the keyboard: the focus goes to the element, not out to the page it blocks (syncReaders, once marks are off).
+    else if (KEYED_BARS.has(tb.bar) && (tb.bar.getRootNode() as Document | ShadowRoot).activeElement === tb.bar && t.isConnected) topFocus = t;
+    tb.bar.remove();
+    tb.behind?.removeAttribute('data-gsb-behind');
+    TOP_BARS.delete(t);
+  }
+  for (const [t, r] of TOP_REMADE) if (!live.has(t)) (window.clearTimeout(r.timer), TOP_REMADE.delete(t));
+  for (const [el, mode] of holds) if (el.getAttribute(TOP_HOLD) !== mode) (el.setAttribute(TOP_HOLD, mode), TOP_MARKED.add(el));
+  for (const [t, mode] of quiet) if (t.getAttribute(TOP_ATTR) !== mode) (t.setAttribute(TOP_ATTR, mode), TOP_MARKED.add(t));
+  for (const [t, c] of live) {
+    if (!c.peek && t.getAttribute(TOP_ATTR) !== c.mode) (t.setAttribute(TOP_ATTR, c.mode), TOP_MARKED.add(t));
+    topMaker?.topBar(t, c.el, !!reopened?.has(t));
   }
 }
 
@@ -488,6 +678,8 @@ export interface ScanOptions {
   splitCards?: string;
   /** Cards that are blocks of several units of one kind (Adapter.subCards): the unit holding a match is its own card. */
   subCards?: string;
+  /** A self-starting player and its words: a card for its pictures only (Adapter.playerCards). */
+  playerCards?: string;
   /** Cards named by a bare generic tag: one longer than a post is read and covered with the general rules (Adapter.cardCap). */
   cardCap?: string;
   /** Messages are a flat list (a chat). */
@@ -1057,6 +1249,61 @@ export class Scanner {
     this.baseCards = opts.containers;
     if (opts.swallowClicks) doc.documentElement.setAttribute(EAT_ATTR, '');
     else doc.documentElement.removeAttribute(EAT_ATTR);
+    // This scan makes the bars of open top-layer elements inside its covers (syncTop).
+    topMaker = this;
+  }
+
+  /**
+   * The bar of an open top-layer element `t` inside the cover `unit` (syncTop): a top-layer box of its own (a popover), so the cover on `t`
+   * does not blur it; inside a modal (everything outside it is inert), else at the page's root, above the popover or the fullscreen element.
+   * A press shows the post, as the cover's own bar does, which is hidden meanwhile (one bar per post). `reopened`: back on top.
+   */
+  topBar(t: Element, unit: Element, reopened: boolean): void {
+    let tb = TOP_BARS.get(t);
+    if (!tb) {
+      // Taken out again and again: not before the gap is over; a look is asked for then.
+      const rm = TOP_REMADE.get(t);
+      const wait = rm && rm.n > REMAKE_QUICK ? rm.at + REMAKE_GAP_MS - Date.now() : 0;
+      if (rm && wait > 0) {
+        // The look is made by whichever scan runs then (a restart in the wait made a new one).
+        if (rm.timer === undefined) rm.timer = window.setTimeout(() => { rm.timer = undefined; if (topMaker) syncReaders(this.doc); }, wait);
+        return;
+      }
+      let owner: Element | null = null;
+      for (let x: Element | null = unit; x && !owner; x = flatUp(x)) if (this.hidden.has(x)) owner = x;
+      // A reply covered with its main post (data-gsb-under) is shown by the post's bar.
+      if (!owner && unit.hasAttribute('data-gsb-under') && this.mc?.el && this.hidden.has(this.mc.el)) owner = this.mc.el;
+      if (!owner) return;
+      const r = t.getRootNode();
+      if (r !== this.doc && (r as ShadowRoot).host) this.styleRoot(r as ShadowRoot);
+      const behind = this.hidden.get(owner) ?? null;
+      const bar = this.doc.createElement('button');
+      bar.type = 'button';
+      bar.className = 'gsb-bar gsb-top';
+      this.wireReveal(owner, bar, (behind && (this.barName.get(behind) ?? behind.textContent)) || 'Hidden');
+      // A press from the keyboard is told apart (detail 0): only then does the focus go into the element once it is shown.
+      const acts = BAR_ACTS.get(bar);
+      const press = acts?.click;
+      if (acts && press) acts.click = (e) => { if ((e as MouseEvent).detail === 0) KEYED_BARS.add(bar); press(e); };
+      bar.setAttribute('popover', 'manual');
+      (isTop(t, ':modal') ? t : this.doc.documentElement).append(bar);
+      behind?.setAttribute('data-gsb-behind', '');
+      tb = { bar, owner: this, behind };
+      TOP_BARS.set(t, tb);
+      reopened = true;
+    }
+    const bar = tb.bar as HTMLElement & { showPopover?: () => void; hidePopover?: () => void };
+    if (reopened || !isTop(bar, ':popover-open')) {
+      try {
+        if (isTop(bar, ':popover-open')) bar.hidePopover?.();
+        bar.showPopover?.();
+      } catch {
+        /* an older browser: no top layer for it either */
+      }
+    }
+    const b = t.getBoundingClientRect();
+    bar.style.setProperty('left', `${Math.max(0, b.left + 8)}px`, 'important');
+    bar.style.setProperty('top', `${Math.max(0, b.top + 8)}px`, 'important');
   }
 
   /** `threadCards` are cards on a thread page only: added to the cards when the address is one, taken out when it is not. */
@@ -1528,6 +1775,38 @@ export class Scanner {
     ROOTS.add(sr);
     this.opts.onShadowRoot?.(sr);
     return true;
+  }
+
+  /**
+   * Shadow roots inside a new cover are known from now on (not read here: a root is read when its turn comes, as before), so a modal
+   * opened in one is seen at once: the page watcher sees its open attribute, and syncTop finds it.
+   */
+  private noteRoots(el: Element): void {
+    const walk = (r: ParentNode) => {
+      for (const e of r.querySelectorAll('*')) {
+        const sr = e.shadowRoot;
+        if (!sr || ROOTS.has(sr)) continue;
+        ROOTS.add(sr);
+        this.opts.onShadowRoot?.(sr);
+        walk(sr);
+      }
+    };
+    walk(el);
+  }
+
+  /**
+   * The shadow roots around `el` that are not known yet (a root put on a host after its post was covered), known from now on: a modal
+   * opened in one moves the focus into it, and the focus is what shows it (content.ts). True when one was new.
+   */
+  noteRootsAround(el: Element): boolean {
+    let found = false;
+    for (let r = el.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) {
+      if (ROOTS.has(r)) continue;
+      ROOTS.add(r);
+      this.opts.onShadowRoot?.(r);
+      found = true;
+    }
+    return found;
   }
 
   /** Whether some custom element is still waiting for its definition (content.ts keeps calling lateShadows meanwhile). */
@@ -3562,7 +3841,7 @@ export class Scanner {
     const all = found.context && mode === 'post';
     const late = this.replyShownAny && !!(found.context || found.strong.size || found.weak.size || found.spoil.size);
     if (!all && !late) return;
-    const box = this.cardFor(parent) ?? parent.closest('figure, a');
+    const box = this.cardFor(parent) ?? this.heroOf(parent) ?? parent.closest('figure, a');
     if (box) for (const m of this.mediaIn(box)) if (all || this.replyShown.has(m)) mode === 'off' ? this.mediaPost(m) : this.nearGame(m);
     // A caption that is a card of its own: the slides of its post are beside it.
     const post = all && box && this.opts.containers ? box.parentElement?.closest(this.opts.containers) : null;
@@ -4364,6 +4643,9 @@ export class Scanner {
   private namedBeside(el: Element, own?: string): boolean {
     const names = (t: string | null | undefined) => !!t && this.matcher.inspect(t).context;
     if (names(own ?? this.mediaText(el))) return true;
+    // One more check for a picture in a self-starting player's box, never instead of the ones below (a caption or link address inside it).
+    const hero = this.heroOf(el);
+    if (hero && names(this.heroText(hero))) return true;
     const caption = el.closest('figure')?.querySelector('figcaption');
     if (caption && names(this.textOf(caption, POST_READ_CHARS))) return true;
     const link = el.closest('a');
@@ -5532,6 +5814,7 @@ export class Scanner {
         this.placeBar(el, bar);
       }
       this.hidden.set(el, bar);
+      this.noteRoots(el);
       // Remove mode: a whole area emptied gets its one line (removed-areas.ts), looked at once this run of covers is done.
       if (this.opts.hideMode === 'remove') this.queueAreas(el);
       this.bigMemo.clear();
@@ -5556,6 +5839,13 @@ export class Scanner {
       // A picture of the main post covered on its own, where that counts as the post covered (see holdsPictureCover): its replies go now,
       // not at the next pass (there may be none).
       else if (this.opts.main && this.coverKey === null && (why === 'near-game' || why === 'media') && this.mc?.el?.contains(el) && this.holdsPictureCover(this.mc.el)) this.startCover();
+      // Words beside a self-starting player (Adapter.playerCards) are covered: the player is covered too, as the picture of a covered thumbnail
+      // card is, whatever the picture settings. The words' own cover stays where the word rules put it.
+      if (why !== 'near-game' && why !== 'media') {
+        const player = this.heroPlayer(el);
+        // A picture cover in every other way (hideMedia): the same box as the picture rules give the video, what plays in it paused and muted.
+        if (player) { this.hideMedia(player, res, why, at); }
+      }
       // Part of a post or result card is covered (its title, say): every picture in that card goes too, whatever its size.
       if (this.pics.hideImages && this.opts.containers && why !== 'near-game' && why !== 'media') {
         const card = this.pictureCard(el);
@@ -6009,6 +6299,26 @@ export class Scanner {
    * The card itself, or something in it, is covered for its words (not a picture covered by the picture rules). A reply nested
    * inside it (Reddit, YouTube) is a card of its own: its cover says nothing about this card.
    */
+  /** The self-starting player's box around `el` (Adapter.playerCards). */
+  private heroOf(el: Element): Element | null {
+    return this.opts.playerCards ? el.closest(this.opts.playerCards) : null;
+  }
+
+  /** The video of a self-starting player, when words just covered beside it (`covered`) leave it in view. Words laid over the player itself
+   *  keep their own cover and bring none to the video: a cover around both would show both with one press. */
+  private heroPlayer(covered: Element): Element | null {
+    const video = this.heroOf(covered)?.querySelector('video');
+    if (!video || covered.contains(video) || video.closest('[data-gsb]') || covered.closest('.html5-video-player')) return null;
+    return video;
+  }
+
+  /** The words beside the player in its box (its title and description), read far past a post's length: the player's own layers are left out. */
+  private heroText(hero: Element): string {
+    let out = '';
+    for (const c of hero.children) if (!c.matches('video') && !c.querySelector('video')) out += ` ${this.textOf(c, 20_000)} ${this.unseenText(c)}`;
+    return out;
+  }
+
   private wordsCovered(card: Element): boolean {
     for (const c of [card, ...card.querySelectorAll('[data-gsb]')]) {
       // A nameplate covered for its own strong name (checkNameplate) says nothing about the card's words or its pictures.
@@ -6335,6 +6645,13 @@ export class Scanner {
   }
 
   clear(): void {
+    // The bars of open top-layer elements go with this scan (the closing syncReaders takes them off), and so do the looks asked for to
+    // make them again (the next scan asks for its own).
+    if (topMaker === this) topMaker = null;
+    for (const r of TOP_REMADE.values()) {
+      window.clearTimeout(r.timer);
+      r.timer = undefined;
+    }
     for (const t of this.doc.querySelectorAll('.gsb-tip')) t.remove();
     for (const { line } of this.areaLines.values()) line.remove();
     this.areaLines.clear();
@@ -6426,7 +6743,7 @@ export class Scanner {
       if (!d.isConnected) this.dialogSrc.delete(d);
     }
     for (const set of this.dialogSets) if (!set.size) this.dialogSets.delete(set);
-    for (const b of this.doc.querySelectorAll('.gsb-bar')) if (!mine.has(b) && !b.classList.contains('gsb-area')) b.remove();
+    for (const b of this.doc.querySelectorAll('.gsb-bar')) if (!mine.has(b) && !b.classList.contains('gsb-area') && !b.classList.contains('gsb-top')) b.remove();
     // A unit can move without a size change (something loads above it): bars lying over their units look again, and so do the
     // dialog bars (the page's own controls may have come up over one without a scroll or a resize).
     for (const [b, e] of this.probeBars) if (!b.isConnected || !e.isConnected) this.probeBars.delete(b);

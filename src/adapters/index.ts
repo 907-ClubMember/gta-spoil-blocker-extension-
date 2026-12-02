@@ -164,6 +164,8 @@ export interface Adapter {
    * video inside is paused.
    */
   ownPage?: { owner: string; parts?: string; page: string };
+  /** Boxes that hold a self-starting player and its words: a card for their pictures only (the words are judged as without it). */
+  playerCards?: string;
   /** Discord: link previews (embeds) and attachments, judged with the server and channel the message is in. See src/content/discord-embeds.ts. */
   embeds?: boolean;
 }
@@ -230,6 +232,9 @@ export const ADAPTERS: Adapter[] = [
     thumbs: '.ytp-autonav-endscreen-upnext-thumbnail',
     // Its cover is the part with the thumbnail, title and channel: Cancel and Play now beside it stay pressable.
     coverParts: { '.ytp-autonav-endscreen-upnext-container': ':is(a, div):has(.ytp-autonav-endscreen-upnext-thumbnail):has(.ytp-autonav-endscreen-upnext-title):not(:has(.ytp-autonav-endscreen-upnext-cancel-button, .ytp-autonav-endscreen-upnext-play-button))' },
+    // A channel page's featured player (its trailer), which the visitor did not open: its picture is judged with the title and description beside
+    // it, as a thumbnail is. A card for its pictures only: the words are judged as anywhere on the page.
+    playerCards: 'ytd-channel-video-player-renderer',
     // Read from a live video page: a reply is itself a comment thread, nested in its parent's replies area.
     threads: 'ytd-comment-thread-renderer',
     replyAreas: 'ytd-comment-replies-renderer',
