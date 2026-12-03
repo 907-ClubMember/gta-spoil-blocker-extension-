@@ -42,6 +42,12 @@ export interface Term {
    */
   p?: true;
   /**
+   * One of the two leads announced before release, recorded once as a fixed pair of entries (never more, never added after launch).
+   * Lets a sentence whose only hit is such an entry stay readable on the game's Wikipedia article. Changes nothing else about the entry.
+   * Older versions ignore the field and keep the entry.
+   */
+  al?: true;
+  /**
    * Set while shaping, never in the list: the user set this name's kind or topic to "Only when the page mentions GTA 6", so it
    * hides only on a page about the game, not because the post or thread beside it names the game.
    */

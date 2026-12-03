@@ -190,6 +190,11 @@ export class Matcher {
   private spoilers = new Map<string, { tokens: string[]; c: Category }[]>();
   private placeEvents = new Map<string, string[][]>();
   private storySwitchOn: boolean;
+  /** The person has the story topic on (story sections of an article about the game are covered only then). */
+  get coversStory(): boolean {
+    return this.storySwitchOn;
+  }
+
   private leakOn: boolean;
   /** Every word that appears in any list entry: mangled words are only ever repaired into one of these. */
   private vocab = new Set<string>();

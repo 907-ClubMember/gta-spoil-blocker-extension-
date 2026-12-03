@@ -9,6 +9,9 @@ import { unwrap, isPublisherChannel, isOfficialStoreHost, OFFICIAL_SITES, TRAILE
 import { discordMessageOf, inRedditGiphy, isLibraryGif, libraryLabel, libraryUrls, placeholderFor } from './gifs';
 import { GTA as DISCORD_GAME, isGamePlace, readChatPlace } from './discord-context';
 import { mightMatch } from './changed-pacer';
+import { beyondNames, captionText, castCredit, firstNameRegexes, hasWords, itemText, maskNames, nameRegexes, REFERENCE_LIST, STORY_TALK, storyTalk, TITLE_TALK } from './article-words';
+import { PROSE, SENTENCE_ATTR, sentences, wrappersIn, wrapSentence } from './sentences';
+import { articleBody, mayChangeNotes, mayChangeSections, storyContents, storyNotes, storySections } from './story-article';
 import { ACCESSORIES, EMBED_AUTHOR, LINK_PREVIEW, SOURCE_HOST, embedSource, embedText, embedsIn, isOfficialEmbed, textHash } from './discord-embeds';
 import { adapterFor } from '../adapters';
 import { channelOf, playerState, playerStep, type PlayerState } from './live-player';
@@ -45,6 +48,8 @@ const POST_SELECTOR = 'article, [role="article"], li';
 /** A post/card longer than this is probably a whole article page, so hide just the matching paragraph. */
 const MAX_POST_CHARS = 1500;
 /** The covers an official store page, result, card or post is let through for: the announced leads, not a name that hides alone or a spoiler word. */
+/** The reasons that come from a block's words: in an article about the game they are applied sentence by sentence (hideSentences). */
+const SENTENCE_WHY: ReadonlySet<Why> = new Set<Why>(['alone', 'mention', 'page', 'two-names', 'hint', 'spoiler-word', 'heading']);
 const STORE_WHY: ReadonlySet<Why> = new Set<Why>(['mention', 'page', 'two-names', 'hint', 'near-game', 'media', 'heading', 'reply']);
 /** A media duration that is a real video length. A live player has Infinity, NaN, or a huge finite stand-in (the IVS player on Twitch and Kick: about 2^30 s). */
 function isRecorded(d: number): boolean {
@@ -609,6 +614,12 @@ export interface ScanOptions {
   /** Called once for each open shadow root found, so the page watcher can observe it too. */
   onShadowRoot?: (root: ShadowRoot) => void;
   hideMode: HideMode;
+  /** Names a sentence of an article about the game may keep readable when they are all it holds (article-words.ts readableNames). */
+  readableNames?: { full: readonly string[]; first: readonly string[] };
+  /** The other list entries that share a word with one of those names (article-words.ts nearEntries): matched beyond the name, they cover as before. */
+  nearEntries?: readonly string[];
+  /** False for a person who asked for more to be hidden (strictness, levels, blackout): an article then only gets its story sections covered. */
+  articleRelax?: boolean;
   /** How strongly a cover blurs. 'medium' unless set. */
   blur?: BlurStrength;
   /** The label says what kind of thing is hidden. On unless switched off. */
@@ -762,6 +773,7 @@ export const WHY_TEXT: Record<Why, string> = {
   'near-game': "A picture or video next to the game's name.",
   heading: 'The heading names the game.',
   account: 'A spoiler account you chose to hide.',
+  'story-section': 'This section of the article tells the story.',
 };
 export type { Why };
 
@@ -780,6 +792,7 @@ export function reasonLabel(why: Why, res: MatchResult, el: Element): string {
     case 'media': return `Hidden: ${noun} in a GTA 6 post`;
     case 'reply': return 'Hidden: reply to a GTA 6 post';
     case 'heading': return 'Hidden: heading about GTA 6';
+    case 'story-section': return 'Hidden: GTA 6 story section';
     default: return labelFor(res);
   }
 }
@@ -1650,6 +1663,7 @@ export class Scanner {
       this.doc.addEventListener('pointerover', this.onHover, { capture: true, signal: this.playAbort.signal });
     }
     this.syncCards();
+    this.coverStorySections(root);
     this.scanRoot(root);
     // A main post that holds its comments became one only now (its first comment arrived), outside what was read: read it whole too.
     const fresh = this.freshToRead;
@@ -1684,6 +1698,145 @@ export class Scanner {
 
   /** See scan: a fresh main post outside the root just read. */
   private freshToRead: Element | null = null;
+
+  private readable: RegExp[] | null = null;
+  private longer: RegExp[] | null = null;
+  private heavyAt = 0;
+  private heavyTimer = 0;
+
+  /** An article about the game that is read on its own terms (sentence covers, items, captions): not for a person who asked for more. */
+  private get relaxed(): boolean {
+    return !!this.article && this.opts.articleRelax !== false && this.pics.mediaNearGame !== 'page';
+  }
+
+  /** The text of an article about the game, while this page is one. */
+  private article: Element | null = null;
+
+  /**
+   * An article about the game: a prose block the text rules would cover is judged sentence by sentence instead, so the rest of the paragraph
+   * stays readable. A sentence is covered for a listed name (read as on a page about the game) or a story word; news of trailers and leaks
+   * alone is not a reason here. False when the whole block must be covered: a sentence that cannot be wrapped alone, or a match that no
+   * single sentence holds (the block's own reason, spoiler words excepted).
+   */
+  private hideSentences(block: Element, why: Why): boolean {
+    const all = sentences(block);
+    const flagged = all.map((s) => {
+      const res = this.articleJudge(s.text);
+      return res ? { s, res } : null;
+    }).filter((x): x is NonNullable<typeof x> => !!x);
+    if (!flagged.length) {
+      // Nothing in any sentence and nothing in the block as a whole (only names it may keep readable): left shown.
+      if (why !== 'spoiler-word' && this.articleJudge(block.textContent ?? '')) return false;
+      this.declined = true;
+      return true;
+    }
+    // One sentence that is the whole block: the block's own cover says it better than a wrapper.
+    if (all.length === 1) return false;
+    // Last first: wrapping splits text nodes, never the offsets before them.
+    for (const { s, res } of flagged.reverse()) {
+      const wraps = wrappersIn(block, s);
+      const wrap = wraps.length === 1 && (wraps[0]!.textContent ?? '').includes(s.text) ? wraps[0]! : wraps.length ? null : wrapSentence(block, s);
+      if (!wrap) return false;
+      if (this.hidden.has(wrap) || this.revealed.has(wrap) || wrap.hasAttribute('data-gsb-revealed')) continue;
+      // Covered as a nameplate is: inline, with its small label in the line.
+      wrap.setAttribute('data-gsb-name', '');
+      this.hide(wrap, res, why === 'spoiler-word' ? why : 'page', wrap);
+      this.hidden.get(wrap)?.setAttribute('data-gsb-name', '');
+      this.askNotes();
+    }
+    return true;
+  }
+
+  /**
+   * A stretch of an article about the game: a listed name (read as on a page about the game), a story word, or story talk (article-words.ts).
+   * News of trailers and leaks alone is not a reason.
+   */
+  private articleJudge(whole: string, mayMask = true): MatchResult | null {
+    // A word of the person's own is never made readable by a name inside it.
+    const raw = this.matcher.decide(this.matcher.inspect(whole), true, true);
+    if (raw?.custom) return raw;
+    // Any other entry that holds a readable name (a longer name) still covers.
+    if (this.opts.nearEntries?.length && beyondNames(whole, (this.longer ??= nameRegexes(this.opts.nearEntries)), [...nameRegexes(this.opts.readableNames?.full ?? []), ...firstNameRegexes(this.opts.readableNames?.first ?? [])])) return raw ?? { categories: ['story'], custom: false };
+    const text = !mayMask ? whole : maskNames(whole, (this.readable ??= [...nameRegexes(this.opts.readableNames?.full ?? []), ...firstNameRegexes(this.opts.readableNames?.first ?? [])]));
+    const found = this.matcher.inspect(text);
+    const spoils = [...found.spoil].some((c) => c !== 'leaks' && c !== 'trailers');
+    return this.matcher.decide(found, true, true) ?? (this.matcher.coversStory && (spoils || storyTalk(text) || castCredit(text)) ? { categories: ['story'], custom: false } : null);
+  }
+
+  /**
+   * In an article about the game, what the ordinary rules would cover is judged again on the article's terms. True when that is done with it:
+   * a prose block covered sentence by sentence, or an item, or a picture, left shown because its own words (a reference's title, a
+   * picture's caption) hold nothing.
+   */
+  private articleRules(el: Element, why: Why): boolean {
+    if (!this.relaxed || !this.article?.contains(el) || this.hidden.has(el) || this.revealed.has(el) || el.hasAttribute(SENTENCE_ATTR)) return false;
+    if (why === 'near-game' || why === 'media') {
+      // A picture with no words of its own is covered as before.
+      const caption = captionText(el);
+      if (!hasWords(caption) || this.articleJudge(caption)) return false;
+    } else if (!SENTENCE_WHY.has(why)) return false;
+    else if (el.matches(PROSE)) return this.hideSentences(el, why);
+    // A figure (or a skin's picture box) is its caption.
+    else if (el.matches('figure, .thumb, .gallerybox')) {
+      if (this.articleJudge(captionText(el))) return false;
+    }
+    else {
+      const item = el.closest('li, td, th, dt');
+      // A list item, a table cell or a reference keeps the announced names covered: only sentences of prose and captions may show them.
+      if (!item || !this.article.contains(item) || this.articleJudge(itemText(item), false) || this.titleTalk(item)) return false;
+    }
+    this.declined = true;
+    return true;
+  }
+
+  /** The notes a covered sentence cites are looked at again shortly (they follow the sentence). */
+  private askNotes(): void {
+    if (this.heavyTimer) return;
+    this.heavyTimer = window.setTimeout(() => { this.heavyTimer = 0; if (this.article) this.coverStorySections(); }, 250);
+  }
+
+  /** A reference whose own title speaks of the story or a character. */
+  private titleTalk(item: Element): boolean {
+    return this.matcher.coversStory && !!item.closest(REFERENCE_LIST) && !!item.querySelector('cite') && TITLE_TALK.test(itemText(item));
+  }
+
+  /** Story talk with no listed name never reaches the ordinary rules: asked for each text of the article. */
+  private articleTalk(parent: Element, text: string): void {
+    if (!this.article?.contains(parent) || !this.matcher.coversStory) return;
+    const item = TITLE_TALK.test(text) ? parent.closest('li') : null;
+    if (!storyTalk(text) && !castCredit(text) && !(item && this.titleTalk(item))) return;
+    this.hide(this.containerFor(parent), { categories: ['story'], custom: false }, 'page', parent);
+  }
+
+  /**
+   * An article about the game: its story sections are covered whole (story-article.ts), whatever their words, before anything in them is
+   * read. Asked with every read: a section's markup can arrive piece by piece. Not with the story topic off or in pictures-only mode.
+   */
+  coverStorySections(root?: Node): void {
+    // Nearly free on every other page: the article's own box is asked for by its id.
+    const body = this.pics.thumbsOnly || !this.doc.getElementById('mw-content-text') ? null : articleBody(this.doc, (title) => this.titleIsGame(title));
+    const known = body === this.article;
+    this.article = body;
+    if (!body || !this.matcher.coversStory || (known && root && !mayChangeNotes(root, body))) return;
+    const sections = storySections(body);
+    let notes = !known || !root || mayChangeNotes(root, body);
+    // The notes, names and contents are rebuilt at most about every 150 ms while a page streams in; a later one is asked for once.
+    const now = Date.now();
+    if (notes && known && root && now - this.heavyAt < 150) {
+      notes = false;
+      if (!this.heavyTimer) this.heavyTimer = window.setTimeout(() => { this.heavyTimer = 0; if (this.article) this.coverStorySections(); }, 170);
+    } else if (notes) this.heavyAt = now;
+    for (const section of notes ? [...sections, ...storyContents(this.doc, sections), ...storyNotes(body, sections)] : sections) {
+      if (this.skip(section)) continue;
+      this.hide(section, { categories: ['story'], custom: false }, 'story-section', section);
+    }
+  }
+
+  private lastTitle: { title: string; game: boolean } | null = null;
+  private titleIsGame(title: string): boolean {
+    if (this.lastTitle?.title !== title) this.lastTitle = { title, game: this.matcher.namesGame(title) };
+    return this.lastTitle.game;
+  }
 
   private scanRoot(root: Node): void {
     // A box can become a post only when its last piece arrives (Bluesky search: a post is the box holding its like button, which
@@ -1868,6 +2021,7 @@ export class Scanner {
       return;
     }
     const found = this.matcher.inspect(text);
+    if (this.article) this.articleTalk(parent, text);
     if (this.pics.thumbsOnly) {
       // Pictures only: words are never covered, but the game's name still marks the pictures beside it.
       this.relook(parent, found);
@@ -2966,7 +3120,7 @@ export class Scanner {
    * the text and its split form, see mightMatch), or a text rule (TEXT_RULES). Changed text is held only when it cannot (content.ts).
    */
   couldCover(text: string): boolean {
-    return mightMatch(text, (t) => this.matcher.inspect(t), (t) => this.matcher.splitLower(unglue(t).replace(/_/g, ' '))) || TEXT_RULES.some((r) => r.test(text));
+    return mightMatch(text, (t) => this.matcher.inspect(t), (t) => this.matcher.splitLower(unglue(t).replace(/_/g, ' '))) || TEXT_RULES.some((r) => r.test(text)) || (!!this.article && (STORY_TALK.test(text) || TITLE_TALK.test(text) || castCredit(text)));
   }
 
   /**
@@ -4279,6 +4433,11 @@ export class Scanner {
    */
   private hideMedia(el: Element, res: MatchResult, why: Why, at?: Element): void {
     if (this.keptClear(el)) return;
+    // A picture of an article about the game follows its caption (see articleRules).
+    if ((why === 'near-game' || why === 'media') && this.relaxed && this.article?.contains(el)) {
+      const caption = captionText(el);
+      if (hasWords(caption) && !this.articleJudge(caption)) return;
+    }
     let box = this.paintBox(el);
     this.hide(box, res, why, at);
     // A post thumbnail's link opens the post's picture or its page: a press on its cover is the cover's (guardBars).
@@ -5667,6 +5826,8 @@ export class Scanner {
       this.declined = true; // nothing was covered: the caller must not say it was (B-038)
       return;
     }
+    if (this.article?.contains(el)) this.askNotes();
+    if (this.article && this.articleRules(el, why)) return;
     el = this.partOf(el, at);
     // A channel-list entry is navigation: only a strong listed name by itself covers it, not a weak name, a spoiler word or the chat around it.
     if (this.opts.strongOnly && why !== 'alone' && el.matches(this.opts.strongOnly)) {
@@ -6645,6 +6806,8 @@ export class Scanner {
   }
 
   clear(): void {
+    window.clearTimeout(this.heavyTimer);
+    this.heavyTimer = 0;
     // The bars of open top-layer elements go with this scan (the closing syncReaders takes them off), and so do the looks asked for to
     // make them again (the next scan asks for its own).
     if (topMaker === this) topMaker = null;

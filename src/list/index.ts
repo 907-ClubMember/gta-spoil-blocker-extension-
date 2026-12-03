@@ -101,7 +101,7 @@ export function decodeList(raw: string, storedVersion: number): SpoilerList {
   for (const t of terms) {
     // A bad entry is dropped, not fatal: one odd entry, or a kind only newer versions know, must not block every other update.
     if (!t || typeof t !== 'object') continue;
-    const { t: text, c, s, tr, k, l, o, r, f, p } = t as Record<string, unknown>;
+    const { t: text, c, s, tr, k, l, o, r, f, p, al } = t as Record<string, unknown>;
     if (typeof text !== 'string') continue;
     if (typeof c !== 'string' || !cats.has(c)) continue;
     if (s !== 'strong' && s !== 'weak' && s !== 'context') continue;
@@ -117,6 +117,7 @@ export function decodeList(raw: string, storedVersion: number): SpoilerList {
     if (f === true && s !== 'context') term.f = true;
     // A marker is never a person: the game's own name must not be narrowed.
     if (p === true && s !== 'context') term.p = true;
+    if (al === true) term.al = true;
     if (isKind(k)) term.k = k;
     if (l === 1 || l === 2 || l === 3) term.l = l;
     clean.push(term);

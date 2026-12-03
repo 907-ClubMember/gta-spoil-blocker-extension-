@@ -102,7 +102,7 @@ function madeUpTag(el: Element): boolean {
 }
 export const shapeOf = (el: Element): Shape => ({ tag: madeUpTag(el) ? '~unknown' : tagShape(el.tagName), classes: [...el.classList].slice(0, 8).map(classShape).filter(Boolean) });
 /** The rule ids a cover can carry (the Why type in src/content/scanner.ts; a unit test keeps the two the same). Anything else is "other". */
-export const KNOWN_WHY = ['alone', 'mention', 'page', 'two-names', 'hint', 'reply', 'chat', 'spoiler-word', 'media', 'near-game', 'heading', 'account'] as const;
+export const KNOWN_WHY = ['alone', 'mention', 'page', 'two-names', 'hint', 'reply', 'chat', 'spoiler-word', 'media', 'near-game', 'heading', 'account', 'story-section'] as const;
 /** The source codes a cover can carry (data-gsb-source; SOURCES in src/cover-source.ts, a unit test keeps the two the same). '' for none. */
 export const KNOWN_SOURCE = ['strict', 'site-strict', 'site-list', 'site-pictures', 'own-words', 'own-accounts', 'builtin-account', 'blackout'] as const;
 export const KNOWN_MODES = ['blur', 'collapse', 'remove'] as const;

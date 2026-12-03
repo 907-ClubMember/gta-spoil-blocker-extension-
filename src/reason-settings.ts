@@ -3,7 +3,7 @@
 import { SOURCE_ANCHOR, type Source } from './cover-source';
 
 /** Every reason a cover can have. A new one needs a line in REASON_ANCHOR (the compiler and a unit test say so). */
-export const WHY_CODES = ['alone', 'mention', 'page', 'two-names', 'hint', 'reply', 'chat', 'spoiler-word', 'media', 'near-game', 'heading', 'account'] as const;
+export const WHY_CODES = ['alone', 'mention', 'page', 'two-names', 'hint', 'reply', 'chat', 'spoiler-word', 'media', 'near-game', 'heading', 'account', 'story-section'] as const;
 export type Why = (typeof WHY_CODES)[number];
 
 /** The places of the options page a cover can send the person to (a card each; see anchors in options/main.ts). */
@@ -47,6 +47,7 @@ export const REASON_ANCHOR: Record<Why, SettingAnchor> = {
   'near-game': 'pictures',
   heading: 'protect',
   account: 'accounts',
+  'story-section': 'topics',
 };
 
 /**

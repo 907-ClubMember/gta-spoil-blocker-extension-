@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.1.23
+
+### Highlights
+
+- On the game's Wikipedia article, the story sections are now covered whole and stray story sentences are covered one by one, so you can still read about development, release, sales and reception.
+- Chrome Web Store users: this version includes the YouTube channel-page video fix that the store's 0.1.22 did not have.
+
+### Fixes
+
+#### Wikipedia
+- On the game's Wikipedia article, the story sections are now covered whole and stray story sentences are covered one by one, so you can still read about development, release, sales and reception.
+
+#### YouTube
+- Chrome Web Store users: this version includes the YouTube channel-page video fix that the store's 0.1.22 did not have.
+
+### Known issue
+
+- Text far below the visible area (for example far down a long thread) can be covered later than before unless you scroll to it.
+- On very slow computers, if you keep scrolling through a very long Reddit page, some names can be covered later than in version 0.1.19. In some of our tests, with the computer slowed to a quarter of its speed, the slowest cover took about 5 to 11 seconds, compared with about 2 to 4 seconds before. This began in version 0.1.20.
+- In our tests on a saved IGN page, the first view of the page appeared about 0.03 seconds later than in version 0.1.20.
+- On a few unusually built pages, a pop-up window or pop-over inside a covered post can still show clearly.
+- On a YouTube channel page, if a listed name appears over the featured video after the video was already covered, pressing Show on the video also shows that name.
+- On a YouTube channel page, the featured video can stay covered after you move to another channel without reloading the page.
+- On the game's Wikipedia article, some ordinary sentences and reference titles are covered too (roughly a quarter of the ordinary text in the gameplay, development and reference sections).
+- On that article, a radio-show character's voice credit in the development section stays visible (it is not story).
+- The two announced lead characters' names on that article stay covered until the published list marks them.
+- Other-language editions of that article get the section covers and name covers, with fewer sentence-level covers.
+
 ## 0.1.22
 
 ### Highlights
