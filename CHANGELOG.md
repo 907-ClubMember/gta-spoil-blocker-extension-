@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.1.24
+
+### Highlights
+
+- A spoiler name that appears over a video or picture you have already shown is now covered on its own.
+
+### Fixes
+
+#### All sites
+- A spoiler name that appears over a video or picture you have already shown is now covered on its own.
+
+### Known issue
+
+- Text far below the visible area (for example far down a long thread) can be covered later than before unless you scroll to it.
+- On very slow computers, if you keep scrolling through a very long Reddit page, some names can be covered later than in version 0.1.19. In some of our tests, with the computer slowed to a quarter of its speed, the slowest cover took about 5 to 11 seconds, compared with about 2 to 4 seconds before. This began in version 0.1.20.
+- In our tests on a saved IGN page, the first view of the page appeared about 0.03 seconds later than in version 0.1.20.
+- On a few unusually built pages, a pop-up window or pop-over inside a covered post can still show clearly.
+- On a YouTube channel page, if a listed name appears over the featured video after the video was already covered, pressing Show on the video also shows that name.
+- On a YouTube channel page, the featured video can stay covered after you move to another channel without reloading the page.
+- On the game's Wikipedia article, some ordinary sentences and reference titles are covered too (roughly a quarter of the ordinary text in the gameplay, development and reference sections).
+- On that article, a radio-show character's voice credit in the development section stays visible (it is not story).
+- The two announced lead characters' names on that article stay covered until the published list marks them.
+- Other-language editions of that article get the section covers and name covers, with fewer sentence-level covers.
+- In an ordinary post, a strong spoiler name that appears late covers the whole post again, including a picture you had already shown.
+
 ## 0.1.23
 
 ### Highlights

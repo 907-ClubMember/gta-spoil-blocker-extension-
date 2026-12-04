@@ -5029,6 +5029,11 @@ export class Scanner {
     if (this.opts.main && el.closest('[data-gsb-under]')) return true;
     // Already hidden, revealed by the user, or one of our own labels.
     let h = el.closest(HIDDEN);
+    // A picture cover the person showed is no cover for the words in it that arrive later: they are read (and covered) on their own, while
+    // the picture itself, and a media element in it, stays shown.
+    while (h && h !== el && h.hasAttribute('data-gsb-revealed') && this.shownPictureCovers.has(h) && !el.matches('img, video, picture, canvas, svg') && !el.closest('img, video, picture')) {
+      h = h.parentElement?.closest(HIDDEN) ?? null;
+    }
     if (!h) return false;
     // A row kept in view in a part-covered card (keepRows) is read: a hit there covers the whole card (hide).
     const kept = el.closest('[data-gsb-kept]');
@@ -6005,7 +6010,12 @@ export class Scanner {
       if (why !== 'near-game' && why !== 'media') {
         const player = this.heroPlayer(el);
         // A picture cover in every other way (hideMedia): the same box as the picture rules give the video, what plays in it paused and muted.
-        if (player) { this.hideMedia(player, res, why, at); }
+        if (player) {
+          this.hideMedia(player, res, why, at);
+          // A picture cover for the person's press as any other (a name arriving in it later: see skip).
+          const box = this.coverOf(player);
+          if (box) this.playerCovers.add(box);
+        }
       }
       // Part of a post or result card is covered (its title, say): every picture in that card goes too, whatever its size.
       if (this.pics.hideImages && this.opts.containers && why !== 'near-game' && why !== 'media') {
@@ -6685,11 +6695,20 @@ export class Scanner {
     return [...new Set([...this.groupOf(el), ...this.samePost(el)])];
   }
 
+  /** Picture covers (near the game, media) the person showed. The picture stays shown; words that arrive inside are judged on their own. */
+  private shownPictureCovers = new WeakSet<Element>();
+  /** The covers put on a self-starting player (Adapter.playerCards) because of the words beside it: picture covers for the person's press. */
+  private playerCovers = new WeakSet<Element>();
+
   reveal(el: Element): void {
     // The dialogs that are covered now (one judged clean, or shown, is not marked shown for a cover of its own inside it).
     const was = [...this.dialogSrc.keys()].filter((d) => d !== el && d.contains(el) && this.covered(d));
     const view = this.viewerOf(el);
     const viewCovered = !!view && this.covered(view);
+    // A picture cover (near the game, or a media cover) the person shows: new words arriving in it are still read (see skip).
+    const why = el.getAttribute('data-gsb-why');
+    if (why === 'near-game' || why === 'media' || this.playerCovers.has(el)) this.shownPictureCovers.add(el);
+    else this.shownPictureCovers.delete(el);
     this.uncoverEl(el);
     this.noteChatRow(el);
     el.setAttribute('data-gsb-revealed', '');
