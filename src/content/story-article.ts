@@ -51,12 +51,14 @@ export function articleBody(doc: Document, isGame: (title: string) => boolean): 
   const cls = doc.body?.className ?? '';
   if (/(?:^|\s)ns-(?!0(?:\s|$))-?\d+/.test(cls) || /(?:^|\s)action-(?!view(?:\s|$))\w+/.test(cls)) return null;
   // Not a comparison of two revisions, a disambiguation page or a list.
-  if (doc.querySelector('table.diff, .mw-disambig, #disambigbox') || /[?&]diff=/.test(doc.location?.search ?? '')) return null;
   const h1 = doc.querySelector('#firstHeading') ?? doc.querySelector('h1');
   const title = (h1?.textContent?.trim() || doc.title).replace(/\s*\([^)]*\)\s*$/, '');
   if (/^(?:list|lists|index|outline) of\b/i.test(title) || /difference between revisions/i.test(h1?.textContent ?? '')) return null;
   // A title that only holds the game inside brackets ("Name (the game)") is another subject: a character, a place.
-  return isGame(title) ? body : null;
+  // The title first (cheap): the next search walks the whole document when it finds nothing.
+  if (!isGame(title)) return null;
+  if (doc.querySelector('table.diff, .mw-disambig, #disambigbox') || /[?&]diff=/.test(doc.location?.search ?? '')) return null;
+  return body;
 }
 
 /** The level of the heading an element is, or wraps (div.mw-heading); 7 when it is neither. */
@@ -178,6 +180,17 @@ export function mayChangeSections(root: Node, body: Element): boolean {
   if (root.nodeType !== 1) return !!el.closest(HEADINGS_SEL);
   if (el.contains(body) || el.parentElement === body || el.parentElement?.tagName === 'SECTION') return true;
   return !!el.closest(HEADINGS_SEL) || !!el.querySelector(HEADINGS_SEL);
+}
+
+/** Whether `root` sits beside a heading or a story box: a section laid flat inside some wrapper, which a new part there belongs to.
+ *  Lists and tables hold neither as a child, and the children are looked at one by one (a search below them walked a whole reference
+ *  list for each of its entries). */
+export function besideHeading(root: Node, body: Element): boolean {
+  const el = root.nodeType === 1 ? (root as Element) : root.parentElement;
+  const parent = el?.parentElement;
+  if (!el || !parent || parent.matches('ol, ul, dl, table, tbody, thead, tr') || !body.contains(parent) || el.closest(OURS_SEL)) return false;
+  for (let n = parent.firstElementChild; n; n = n.nextElementSibling) if (n.matches('h2, h3, h4, h5, h6, .mw-heading, [data-gsb-storybox]')) return true;
+  return false;
 }
 
 /** True when what was just read can hold the notes or contents entries a story section's covers depend on, or a heading. */

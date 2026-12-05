@@ -5,8 +5,8 @@
 import type { Settings } from '../settings';
 import type { Term } from '../types';
 
-/** Words that tell who a story is about, how they stand to each other, or who plays them: enough alone to cover a sentence of the article. */
-export const STORY_TALK = /(?<![\p{L}])(?:protagonists?|antagonists?|villains?|duo|romance|romantic(?:ally)?|lovers|girlfriend|boyfriend|backstory|back story|(?:male|female) lead|(?:their|romantic|his|her) relationship|(?:the|a) couple(?!\s+of)(?:'s)?|couples?(?!\s+of)|criminals?|woman|men|optional|emotion(?:s|al|ally)?|chapters?|choices?|together|portray(?:s|ed|ing|al)?|love interest|love stor(?:y|ies)|in love|voiced by|voice actor|voice actress|cast as|the voice of)(?![\p{L}])/iu;
+/** Words that tell who a story is about, how they stand to each other, what it shows or mocks, or who plays them: enough alone to cover a sentence of the article. */
+export const STORY_TALK = /(?<![\p{L}])(?:(?:satire|parody) of|satiri[sz](?:es|ed|ing)|parodie[sd]|parodying|lampoon(?:s|ed|ing)|protagonists?|antagonists?|villains?|duo|romance|romantic(?:ally)?|lovers|girlfriend|boyfriend|backstory|back story|(?:male|female) lead|(?:their|romantic|his|her) relationship|(?:the|a) couple(?!\s+of)(?:'s)?|couples?(?!\s+of)|criminals?|woman|men|optional|emotion(?:s|al|ally)?|chapters?|choices?|together|portray(?:s|ed|ing|al)?|love interest|love stor(?:y|ies)|in love|voiced by|voice actor|voice actress|cast as|the voice of|(?:either|both|female|male) (?:(?:playable|lead|main) )?characters?|each (?:(?:playable|lead|main) )?character['’]s|sexual acts?|(?:game['’]s|its) (?:[\p{L}-]+ )?depictions? of|sexism|misogyny|gender politics|(?:game|series)['’]s? satire)(?![\p{L}])/iu;
 
 export const storyTalk = (text: string): boolean => STORY_TALK.test(text);
 
@@ -23,8 +23,8 @@ const NAME_WORD = /(?<=[\p{Ll}\p{N},;:)] )\p{Lu}[\p{L}'\u2019-]{2,}/u;
  */
 export const castCredit = (text: string): boolean => CAST_VERB.test(text) && NAME_WORD.test(text) && CAST_SHAPE.test(text);
 
-/** Words that tell story in a reference's TITLE only (a headline about "the story" or "a character"); in the article's prose they are ordinary. */
-export const TITLE_TALK = /(?<![\p{L}])(?:story(?:line)?|characters?|partners?|relationships?|woman|male|men|co-?stars?|hero|love|actors?|actress(?:es)?)(?![\p{L}])/iu;
+/** Words that tell story in a reference's TITLE only (a headline about "the story", "a character", a partner, a voice in it or what it has to say); in the article's prose they are ordinary. */
+export const TITLE_TALK = /(?<![\p{L}])(?:story(?:line)?|characters?|partners?|relationships?|woman|male|men|co-?stars?|hero|love|actors?|actress(?:es)?|women|husbands?|wife|lends? (?:(?:their|his|her) )?voices? to|on being in|can (?:\p{L}+ ){1,3}in the game|trying to say about)(?![\p{L}])/iu;
 
 /**
  * The names a sentence of the article may keep readable when they are all it holds: the entries the list marks as announced before
@@ -104,7 +104,7 @@ export const nameRegexes = (names: readonly string[]): RegExp[] =>
 export const REFERENCE_LIST = '.references, .reflist, .mw-references-wrap';
 
 /**
- * The words an item of the article is judged on: a reference's title and quote (its linked or quoted title, and any quotation), else the
+ * The words an item of the article is judged on: a reference's title and quote (its linked or quoted title, a bracketed translation, and any quotation), else the
  * whole item.
  */
 export function itemText(item: Element): string {
@@ -113,8 +113,14 @@ export function itemText(item: Element): string {
     const titles = [...cite.querySelectorAll('a.external, q, .cs1-quote')].map((e) => e.textContent ?? '').filter((t) => !/^\s*(?:doi|isbn|issn|pmid|pmc|arxiv|jstor|oclc|s2cid|bibcode|ssrn|hdl|lccn)\b|^\s*[\d.\-/x:]+\s*$/i.test(t));
     // A quoted title with no link (a printed source).
     for (const m of (cite.textContent ?? '').matchAll(/["“「『«]([^"“”」』»]{3,300})["”」』»]/g)) titles.push(m[1]!);
-    const out = titles.filter((t) => !/^\s*(?:archived|the original)\b/i.test(t)).join(' . ');
-    if (out.trim()) return out;
+    // The translation of a foreign title stands in brackets after it, outside the link and the quotes.
+    // Only beside a title found above: brackets alone (an edition, a year) would leave an unlinked title unread.
+    const kept = (list: string[]) => list.filter((t) => !/^\s*(?:archived|the original)\b/i.test(t));
+    const found = kept(titles);
+    if (found.join('').trim()) {
+      const brackets = [...(cite.textContent ?? '').matchAll(/\[([^[\]]{3,400})\]/g)].map((m) => m[1]!);
+      return [...found, ...kept(brackets)].join(' . ');
+    }
   }
   return item.textContent ?? '';
 }

@@ -11,7 +11,7 @@ import { GTA as DISCORD_GAME, isGamePlace, readChatPlace } from './discord-conte
 import { mightMatch } from './changed-pacer';
 import { beyondNames, captionText, castCredit, firstNameRegexes, hasWords, itemText, maskNames, nameRegexes, REFERENCE_LIST, STORY_TALK, storyTalk, TITLE_TALK } from './article-words';
 import { PROSE, SENTENCE_ATTR, sentences, wrappersIn, wrapSentence } from './sentences';
-import { articleBody, mayChangeNotes, mayChangeSections, storyContents, storyNotes, storySections } from './story-article';
+import { articleBody, besideHeading, mayChangeNotes, mayChangeSections, storyContents, storyNotes, storySections } from './story-article';
 import { ACCESSORIES, EMBED_AUTHOR, LINK_PREVIEW, SOURCE_HOST, embedSource, embedText, embedsIn, isOfficialEmbed, textHash } from './discord-embeds';
 import { adapterFor } from '../adapters';
 import { channelOf, playerState, playerStep, type PlayerState } from './live-player';
@@ -1711,6 +1711,15 @@ export class Scanner {
 
   /** The text of an article about the game, while this page is one. */
   private article: Element | null = null;
+  /** The article's story sections, as last found (coverStorySections). */
+  private sections: Element[] | null = null;
+  private sectionsTitle = '';
+  private heading: Element | null = null;
+  /** The page's own heading and title, as the article gate reads them (asked cheaply: the heading is kept once found). */
+  private title(): string {
+    if (!this.heading?.isConnected) this.heading = this.doc.getElementById('firstHeading');
+    return `${this.heading?.textContent ?? ''}\n${this.doc.title}`;
+  }
 
   /**
    * An article about the game: a prose block the text rules would cover is judged sentence by sentence instead, so the rest of the paragraph
@@ -1813,12 +1822,28 @@ export class Scanner {
    * read. Asked with every read: a section's markup can arrive piece by piece. Not with the story topic off or in pictures-only mode.
    */
   coverStorySections(root?: Node): void {
+    // A part that cannot change which sections tell the story reads with the ones already found: asking again for every part took 12 of
+    // the 14 seconds a long article's read needed, and its reference list stayed readable until then. A part that can (a heading, a
+    // section, a new child of the article's box, the box itself) is judged below, before it is drawn.
+    // Nor one with a heading or a story box beside it (a wrapper's own flat section), nor one read after the page was retitled.
+    if (root && this.article?.isConnected && this.sections && this.title() === this.sectionsTitle && !mayChangeSections(root, this.article) && !besideHeading(root, this.article)) {
+      if (this.matcher.coversStory && mayChangeNotes(root, this.article)) this.coverStory(this.article, this.sections.filter((x) => x.isConnected), root);
+      return;
+    }
     // Nearly free on every other page: the article's own box is asked for by its id.
     const body = this.pics.thumbsOnly || !this.doc.getElementById('mw-content-text') ? null : articleBody(this.doc, (title) => this.titleIsGame(title));
     const known = body === this.article;
     this.article = body;
-    if (!body || !this.matcher.coversStory || (known && root && !mayChangeNotes(root, body))) return;
-    const sections = storySections(body);
+    this.sections = null;
+    if (!body) return;
+    this.sectionsTitle = this.title();
+    // With story covering off there are no sections to find, but the article is judged once all the same.
+    this.sections = this.matcher.coversStory ? storySections(body) : [];
+    if (this.matcher.coversStory) this.coverStory(body, this.sections, root, known);
+  }
+
+  /** Covers the story sections and, at most about every 150 ms, what hangs on them (the notes, names and contents). */
+  private coverStory(body: Element, sections: readonly Element[], root?: Node, known = true): void {
     let notes = !known || !root || mayChangeNotes(root, body);
     // The notes, names and contents are rebuilt at most about every 150 ms while a page streams in; a later one is asked for once.
     const now = Date.now();
