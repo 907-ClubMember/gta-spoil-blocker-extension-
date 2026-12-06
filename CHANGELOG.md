@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.26
+
+### Highlights
+
+- Screen readers no longer read covered text in several places where they still could.
+- A spoiler name of only two or three letters on the list can now be covered, written exactly that way near a mention of the game.
+- On a YouTube channel page, a spoiler name that appears over the covered main video now gets its own cover.
+- On Wikipedia, a few more story hints are covered, and less ordinary text is covered by mistake.
+
+### Fixes
+
+#### All sites
+- Screen readers no longer hear covered words through the names of links and buttons outside the cover.
+- A spoiler name of only two or three letters on the list can now be covered, written exactly that way near a mention of the game.
+
+#### Reddit
+- Covered text that a page marks as readable, as new Reddit does with comments, is no longer read by screen readers.
+
+#### X
+- Screen readers no longer read covered words and pictures in posts that keep their top and action rows in view.
+
+#### YouTube
+- On a channel page, a spoiler name that appears over the covered main video now gets its own cover.
+
+#### Wikipedia
+- On Wikipedia, a few more story hints are covered, and less ordinary text is covered by mistake.
+
 ## 0.1.25
 
 ### Highlights

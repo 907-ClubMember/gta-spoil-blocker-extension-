@@ -5,15 +5,21 @@
 import type { Settings } from '../settings';
 import type { Term } from '../types';
 
-/** Words that tell who a story is about, how they stand to each other, what it shows or mocks, or who plays them: enough alone to cover a sentence of the article. */
-export const STORY_TALK = /(?<![\p{L}])(?:(?:satire|parody) of|satiri[sz](?:es|ed|ing)|parodie[sd]|parodying|lampoon(?:s|ed|ing)|protagonists?|antagonists?|villains?|duo|romance|romantic(?:ally)?|lovers|girlfriend|boyfriend|backstory|back story|(?:male|female) lead|(?:their|romantic|his|her) relationship|(?:the|a) couple(?!\s+of)(?:'s)?|couples?(?!\s+of)|criminals?|woman|men|optional|emotion(?:s|al|ally)?|chapters?|choices?|together|portray(?:s|ed|ing|al)?|love interest|love stor(?:y|ies)|in love|voiced by|voice actor|voice actress|cast as|the voice of|(?:either|both|female|male) (?:(?:playable|lead|main) )?characters?|each (?:(?:playable|lead|main) )?character['’]s|sexual acts?|(?:game['’]s|its) (?:[\p{L}-]+ )?depictions? of|sexism|misogyny|gender politics|(?:game|series)['’]s? satire)(?![\p{L}])/iu;
+/**
+ * Words that tell who a story is about, how they stand to each other, what it shows or mocks, where it turns or ends, or who plays them:
+ * enough alone to cover a sentence of the article. A music act ("electronic duo") is not that.
+ */
+export const STORY_TALK = /(?<![\p{L}])(?:(?:satire|parody) of|satiri[sz](?:es|ed|ing)|parodie[sd]|parodying|lampoon(?:s|ed|ing)|protagonists?|antagonists?|villains?|(?<!(?:electronic|music|musical|production|DJ|hip[- ]hop|synth) )duo|romance|romantic(?:ally)?|lovers|girlfriend|boyfriend|backstory|back story|(?:male|female) lead|(?:their|romantic|his|her) relationship|(?:the|a) couple(?!\s+of)(?:'s)?|couples?(?!\s+of)|criminals?|woman|men|optional|emotion(?:s|al|ally)?|chapters?|choices?|together|portray(?:s|ed|ing|al)?|love interest|love stor(?:y|ies)|in love|voiced by|voice actor|voice actress|cast as|the voice of|(?:either|both|female|male) (?:(?:playable|lead|main) )?characters?|each (?:(?:playable|lead|main) )?character['’]s|sexual acts?|(?:game['’]s|its) (?:[\p{L}-]+ )?depictions? of|sexism|misogyny|gender politics|(?:game|series)['’]s? satire|point[- ]of[- ]no[- ]return|(?:after|upon|once) (?:(?:completing|finishing|beating)|you(?:['’]ve)? (?:complete|finish|beat)(?:ed|en)?) the (?:main )?(?:story(?:line)?|campaign)|(?:darker|bleaker|grimmer) (?:tone|story|themes?)|moral(?:ly)? (?:complex(?:ity)?|ambigu(?:ity|ous)|gr[ae]y|dilemmas?)|(?:emphasis|focus) on (?:[\p{L}-]+ )?relationships?|character (?:development|arcs?|growth))(?![\p{L}])/iu;
 
 export const storyTalk = (text: string): boolean => STORY_TALK.test(text);
 
 /** A casting verb or phrase: who plays whom. */
 const CAST_VERB = /(?<![\p{L}])(?:plays|played|playing|portrays|portrayed|portraying|voiced|voices|voicing|cast as|role of|performance as)(?![\p{L}])/iu;
-/** The verb beside a capitalised name: "Name plays", "played by Name", "cast as Name", "role of Name". Case matters (no `i` flag): the name is capitalised. */
-const CAST_SHAPE = /\p{Lu}[\p{L}'\u2019-]+ (?:plays|played|playing|voices|voiced|portrays|portrayed)(?![\p{L}])|(?<![\p{L}])(?:played|voiced|portrayed|performed) by \p{Lu}|(?<![\p{L}])(?:cast as|role of|performance as) \p{Lu}|(?<![\p{L}])who (?:plays|played|voices|voiced|portrays|portrayed) \p{Lu}/u;
+/**
+ * The verb beside a capitalised name: "Name plays", "played by Name", "cast as Name", "role of Name". Case matters (no `i` flag): the name is
+ * capitalised. "I've played ... hours" is a player's time with a game, not a credit.
+ */
+const CAST_SHAPE = /(?!(?:I|We)['’]ve played (?:\p{Lu}[\p{L}\p{N}'’-]* ){1,6}for (?:(?:nearly|about|over|almost|around) )?[\d,]+\+? hours\b)\p{Lu}[\p{L}'\u2019-]+ (?:plays|played|playing|voices|voiced|portrays|portrayed)(?![\p{L}])|(?<![\p{L}])(?:played|voiced|portrayed|performed) by \p{Lu}|(?<![\p{L}])(?:cast as|role of|performance as) \p{Lu}|(?<![\p{L}])who (?:plays|played|voices|voiced|portrays|portrayed) \p{Lu}/u;
 /** A capitalised word that does not open the sentence: a name. */
 const NAME_WORD = /(?<=[\p{Ll}\p{N},;:)] )\p{Lu}[\p{L}'\u2019-]{2,}/u;
 

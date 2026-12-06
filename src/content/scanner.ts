@@ -405,34 +405,378 @@ export function giveBackFilter(el: Element): void {
 
 /**
  * Screen readers skip exactly what is blurred (the cover selector itself), so a hidden spoiler is never read out; collapsed and
- * removed covers are off the page already. Only marks it set itself are taken back (data-gsb-aria), never the page's own.
+ * removed covers are off the page already. The page's own values come back exactly when a cover comes off: data-gsb-aria keeps them
+ * (readMark), and a change the page makes meanwhile is kept there too (READER_WATCH), so ours never stays and the page's is never lost.
  */
+const READER_ATTR = 'data-gsb-aria';
+/** What an element had before we hid it from readers: its own aria-hidden (null: none), and whether the inert is ours. */
+interface ReaderMark { hidden: string | null; inert: boolean }
+/** '-' or '=<value>' for its aria-hidden, then '|1' when the inert is ours. An empty mark (an older build's) had neither: both ours. */
+const readMark = (v: string): ReaderMark => {
+  if (!v) return { hidden: null, inert: true };
+  const k = v.lastIndexOf('|');
+  const h = v.slice(0, k);
+  return { hidden: h === '-' ? null : h.slice(1), inert: v.slice(k + 1) === '1' };
+};
+const writeMark = (m: ReaderMark) => `${m.hidden === null ? '-' : `=${m.hidden}`}|${m.inert ? 1 : 0}`;
+/** Hidden from readers and the keyboard now, the page's own values kept in the mark. */
+const hideFromReaders = (el: Element, m: ReaderMark): void => {
+  el.setAttribute(READER_ATTR, writeMark(m));
+  if (el.getAttribute('aria-hidden') !== 'true' && !paused(el, 'aria-hidden')) el.setAttribute('aria-hidden', 'true');
+  if (m.inert && !el.hasAttribute('inert') && !paused(el, 'inert')) el.setAttribute('inert', '');
+};
+/**
+ * A page that takes a value of ours back at once, again and again (its own watcher against ours), is not fought for ever: after FIGHT_MAX
+ * rounds in one task (a loop of watchers never lets the page go on), or FIGHT_RATE in a second, that value is left to the page on that
+ * element for a while, then tried again once (each pause twice the last, up to a minute). The cover stays, and so do our other values:
+ * aria-hidden left alone, our inert still keeps readers out. A page rewriting a value once a frame is no fight, on a 240 Hz screen too
+ * (FIGHT_RATE well above that): set aside every time.
+ */
+const FIGHT_MAX = 3;
+const FIGHT_RATE = 400;
+const FIGHT_PAUSE_MS = 2000;
+interface Fight { task: number; n: number; t0: number; m: number; until: number; pause: number }
+const FIGHTS = new WeakMap<Element, Map<string, Fight>>();
+/** Counts the tasks (a timer after a round of a fight, siteTook), so rounds within one are told apart. */
+let task = 0;
+let taskSoon = false;
+const nextTask = (): void => {
+  if (taskSoon) return;
+  taskSoon = true;
+  setTimeout(() => { taskSoon = false; task++; }, 0);
+};
+const paused = (el: Element, attr: string): boolean => (FIGHTS.get(el)?.get(attr)?.until ?? 0) > performance.now();
+/** The page took `attr` of ours back on `el`: one more round, and a pause when there were too many (the retry is timed here). */
+const siteTook = (el: Element, attr: string): void => {
+  let per = FIGHTS.get(el);
+  if (!per) FIGHTS.set(el, (per = new Map()));
+  const now = performance.now();
+  let f = per.get(attr);
+  if (!f) per.set(attr, (f = { task, n: 0, t0: now, m: 0, until: 0, pause: FIGHT_PAUSE_MS }));
+  if (f.until > now) return;
+  if (f.task !== task) {
+    f.task = task;
+    f.n = 0;
+  }
+  if (now - f.t0 > 1000) {
+    f.t0 = now;
+    f.m = 0;
+  }
+  // The task count moves on after this task only: a round the page answers within it is the same task (asked here, not by every pass).
+  nextTask();
+  if (++f.n <= FIGHT_MAX && ++f.m <= FIGHT_RATE) return;
+  f.until = now + f.pause;
+  setTimeout(() => tryAgain(el), f.pause);
+  f.pause = Math.min(f.pause * 2, 60000);
+  f.n = f.m = 0;
+};
+/** Our values on `el` once more after a pause, if it is still hidden or set aside by us. */
+const tryAgain = (el: Element): void => {
+  const v = el.getAttribute(READER_ATTR);
+  if (v !== null) hideFromReaders(el, readMark(v));
+  const root = el.getRootNode() as Document | ShadowRoot;
+  if (el.isConnected && 'getElementById' in root && REF_ATTRS.some(([, keep]) => el.hasAttribute(keep))) syncRef(el, root);
+  READER_WATCH?.takeRecords(); // our own writes
+};
+/** The page's own values back, and our mark gone. */
+const giveBackReaders = (el: Element): void => {
+  const m = readMark(el.getAttribute(READER_ATTR) ?? '');
+  if (m.hidden === null) el.removeAttribute('aria-hidden');
+  else el.setAttribute('aria-hidden', m.hidden);
+  if (m.inert) el.removeAttribute('inert');
+  el.removeAttribute(READER_ATTR);
+  FIGHTS.delete(el);
+};
+/**
+ * The page changing aria-hidden or inert on an element we hid: that is its own value from now on, and the element stays hidden. A name or
+ * description it puts in or changes later anywhere (the roots are watched once a cover is on) is set aside as well while its words are
+ * covered: our own writes never reach here (taken off the watcher right after).
+ */
+const siteChanged = (recs: MutationRecord[]): void => {
+  let late: Set<Element> | undefined;
+  /** The elements we hid whose aria-hidden or inert the page wrote, and which. */
+  let touched: Map<Element, Set<string>> | undefined;
+  /** Per element and attribute set aside: the values before each of the page's writes. */
+  let edits: Map<Element, Map<string, (string | null)[]>> | undefined;
+  for (const r of recs) {
+    if (r.type === 'childList') {
+      for (const n of r.addedNodes) {
+        if (n.nodeType !== 1) continue;
+        const e = n as Element;
+        // Our own bars and tips (a tip's button is described by our words) are no names of the page.
+        if (e.matches('.gsb-bar, .gsb-tip') || e.parentElement?.closest('.gsb-bar, .gsb-tip')) continue;
+        // REF_ALL: one put back with its name or description set aside has only our mark left of it.
+        if (e.matches(REF_ALL)) (late ??= new Set()).add(e);
+        if (e.firstElementChild) for (const x of e.querySelectorAll(REF_ALL)) (late ??= new Set()).add(x);
+      }
+      continue;
+    }
+    const el = r.target as Element;
+    const ref = REF_ATTRS.find(([a]) => a === r.attributeName);
+    if (ref) {
+      (late ??= new Set()).add(el);
+      // The page wrote a name or description we set aside: what it held before each write (oldValue), in order (see below).
+      if (!el.hasAttribute(ref[1])) continue;
+      let per = edits?.get(el);
+      if (!per) (edits ??= new Map()).set(el, (per = new Map()));
+      let was = per.get(ref[0]);
+      if (!was) per.set(ref[0], (was = []));
+      was.push(r.oldValue);
+      continue;
+    }
+    if (!el.hasAttribute(READER_ATTR)) continue;
+    let a = touched?.get(el);
+    if (!a) (touched ??= new Map()).set(el, (a = new Set()));
+    a.add(r.attributeName!);
+  }
+  // Each element once, after all its records: what it holds now is the page's last write (a value read per record could be ours, put on
+  // for an earlier record of the same batch).
+  if (touched) {
+    for (const [el, a] of touched) {
+      const v = el.getAttribute(READER_ATTR);
+      if (v === null) continue;
+      const m = readMark(v);
+      if (a.has('aria-hidden')) {
+        m.hidden = el.getAttribute('aria-hidden');
+        if (m.hidden !== 'true') siteTook(el, 'aria-hidden');
+      }
+      if (a.has('inert')) {
+        m.inert = !el.hasAttribute('inert');
+        if (m.inert) siteTook(el, 'inert');
+      }
+      hideFromReaders(el, m);
+    }
+  }
+  // A page edits what it reads (an id of its own added, then taken off again): each write's change, the ids it took off and put on, is
+  // made to the page's own value kept aside, so the covered ids it never saw stay in it. A list it puts in whole is taken as such an edit
+  // too (the ids it did not see stay).
+  if (edits) {
+    const ids = (v: string | null) => (v ?? '').split(/\s+/).filter(Boolean);
+    for (const [el, per] of edits) {
+      for (const [attr, was] of per) {
+        const keep = attr === 'aria-labelledby' ? 'data-gsb-labelledby' : 'data-gsb-describedby';
+        if (!el.hasAttribute(keep)) continue;
+        const now = el.getAttribute(attr);
+        const steps = [...was, now];
+        let list = ids(el.getAttribute(keep));
+        let changed = false;
+        for (let k = 0; k + 1 < steps.length; k++) {
+          const a = ids(steps[k]!);
+          const b = ids(steps[k + 1]!);
+          const off = a.filter((x) => !b.includes(x));
+          const on = b.filter((x) => !a.includes(x));
+          if (!off.length && !on.length) continue;
+          changed = true;
+          list = list.filter((x) => !off.includes(x));
+          for (const x of on) if (!list.includes(x)) list.push(x);
+        }
+        if (changed) {
+          if (list.length || now !== null) el.setAttribute(keep, list.join(' '));
+          else el.removeAttribute(keep);
+        }
+        siteTook(el, attr);
+      }
+    }
+  }
+  if (late) {
+    const seen = new Map<Element, boolean>();
+    for (const el of late) {
+      const root = el.getRootNode() as Document | ShadowRoot;
+      REF_NONE.delete(root);
+      if (el.isConnected && 'getElementById' in root) syncRef(el, root, seen);
+    }
+  }
+  READER_WATCH?.takeRecords(); // our own writes just now
+};
+const READER_WATCH = typeof MutationObserver === 'undefined' ? null : new MutationObserver(siteChanged);
+/** One filter for every element watched: a second observe of an element replaces the first one's filter. */
+const READER_WATCHED: MutationObserverInit = { attributes: true, attributeOldValue: true, attributeFilter: ['aria-hidden', 'inert', 'aria-labelledby', 'aria-describedby'] };
+/** A root (the page, a shadow root) once a cover is on in it: names and descriptions put in or changed later (siteChanged). */
+const ROOT_WATCHED: MutationObserverInit = { subtree: true, childList: true, attributes: true, attributeOldValue: true, attributeFilter: ['aria-labelledby', 'aria-describedby'] };
+let rootsWatched = new WeakSet<Node>();
+let watching = false;
+/**
+ * A watched root found with no name or description from other elements: the passes skip it (no look over the whole page each pass, the
+ * scroll of a pane late in a 9000-post page paid two). Anything put in or changed later reaches the watcher, which takes the root out.
+ */
+let REF_NONE = new WeakSet<Node>();
+/** Set while a look waits for DOMContentLoaded (watchRoot). */
+let afterParse = false;
+/**
+ * A root with a cover on in it is watched for names and descriptions put in later, but only once the page is parsed: while it is, every
+ * node the parser puts in was a record for the watcher to look at (the saved Reddit page's DOMContentLoaded came later). What the parse
+ * put in is looked at once at DOMContentLoaded instead (and by each pass before it, syncRefs).
+ */
+function watchRoot(doc: Document, r: Document | ShadowRoot): void {
+  if (!READER_WATCH || rootsWatched.has(r) || !r.querySelector('[data-gsb], [data-gsb-under], [data-gsb-hold]')) return;
+  if (doc.readyState === 'loading') {
+    if (!afterParse) {
+      afterParse = true;
+      doc.addEventListener('DOMContentLoaded', () => { afterParse = false; refsAfterParse(doc); }, { once: true });
+    }
+    return;
+  }
+  rootsWatched.add(r);
+  READER_WATCH.observe(r, ROOT_WATCHED);
+  watching = true;
+}
+/** At DOMContentLoaded: the roots watched from now on, and every name and description of the parse looked at once. */
+function refsAfterParse(doc: Document): void {
+  siteChanged(READER_WATCH?.takeRecords() ?? []);
+  const roots = [doc, ...shadowRoots()];
+  const seen = new Map<Element, boolean>();
+  const quick = !roots.some((r) => r !== doc && r.querySelector(COVER_MARKS));
+  for (const r of roots) {
+    watchRoot(doc, r);
+    syncRefs(r, seen, quick && r === doc);
+  }
+  READER_WATCH?.takeRecords(); // our own writes
+}
+const REF_SEL = '[aria-labelledby], [aria-describedby]';
+/**
+ * A name or description read from covered words is read out though the words are hidden (aria-labelledby, aria-describedby point at
+ * them from an element outside the cover: a link named by a covered heading). Such an attribute of an uncovered element is set aside
+ * while its words are covered (kept in the second name) and put back once they are shown; a change the page makes meanwhile is kept.
+ */
+const REF_ATTRS = [['aria-labelledby', 'data-gsb-labelledby'], ['aria-describedby', 'data-gsb-describedby']] as const;
+let anyCover = '';
+/** On every element a cover selector matches, or on one of its ancestors in the same tree (COVERS). */
+const COVER_MARKS = '[data-gsb], [data-gsb-in], [data-gsb-under], [data-gsb-hold]';
+/**
+ * Under a cover of any mode, along the flat tree (not one held open for a peek). `seen` keeps the answer for each element on the way, for
+ * one pass. `quick`: no shadow root holds a cover, so an element of the page with no cover mark above it is not covered (one native look).
+ */
+const coveredHere = (e: Element, seen?: Map<Element, boolean>, quick = false): boolean => {
+  if (quick && !e.closest(COVER_MARKS)) return false;
+  anyCover ||= COVER_MODES.map((m) => COVERS(m)).join(',');
+  const way: Element[] = [];
+  let res = false;
+  for (let x: Element | null = e; x; x = flatUp(x)) {
+    const k = seen?.get(x);
+    if (k !== undefined) {
+      res = k;
+      break;
+    }
+    way.push(x);
+    if (x.matches(anyCover)) {
+      res = !peeked(x);
+      break;
+    }
+  }
+  if (seen) for (const w of way) seen.set(w, res);
+  return res;
+};
+/**
+ * The name and description of `el` without the ids of covered words (the page's own value kept in the second name, given back exactly
+ * once they are shown); the ids of words in view stay (an id that names nothing counts as in view). Not for an element under a cover.
+ */
+function syncRef(el: Element, r: Document | ShadowRoot, seen = new Map<Element, boolean>(), quick = false): void {
+  if (el.closest('.gsb-tip, .gsb-bar')) return;
+  let inside: boolean | undefined;
+  for (const [attr, keep] of REF_ATTRS) {
+    const own = el.getAttribute(keep) ?? el.getAttribute(attr);
+    if (own === null) continue;
+    const ids = own.split(/\s+/).filter(Boolean);
+    const open = ids.filter((id) => { const t = r.getElementById(id); return !t || !coveredHere(t, seen, quick); });
+    if (open.length < ids.length && !(inside ??= coveredHere(el, seen, quick))) {
+      if (!el.hasAttribute(keep)) el.setAttribute(keep, own);
+      READER_WATCH?.observe(el, READER_WATCHED);
+      // Left as the page set it while it keeps taking ours back (siteTook).
+      if (paused(el, attr)) continue;
+      const left = open.join(' ');
+      if (!left) el.removeAttribute(attr);
+      else if (el.getAttribute(attr) !== left) el.setAttribute(attr, left);
+    } else if (el.hasAttribute(keep)) {
+      el.setAttribute(attr, own);
+      el.removeAttribute(keep);
+    }
+  }
+}
+const REF_ALL = '[aria-labelledby], [aria-describedby], [data-gsb-labelledby], [data-gsb-describedby]';
+/**
+ * The names and descriptions of a root, in one pass (answers kept in `seen`). `quick` (see coveredHere): the ids held inside cover marks are
+ * gathered first, and an element none of whose ids is among them, with nothing set aside, is passed by at once (most of a long feed).
+ */
+function syncRefs(r: Document | ShadowRoot, seen: Map<Element, boolean>, quick: boolean): void {
+  if (REF_NONE.has(r)) return;
+  // A page with no name or description from other elements (most feeds) pays one native look, not the gathering below; watched, none again.
+  const refs = r.querySelectorAll(REF_ALL);
+  if (!refs.length) {
+    if (rootsWatched.has(r)) REF_NONE.add(r);
+    return;
+  }
+  let held: Set<string> | undefined;
+  if (quick) {
+    held = new Set();
+    for (const m of r.querySelectorAll(COVER_MARKS)) {
+      if (m.parentElement?.closest(COVER_MARKS)) continue; // inside another one, gathered with it
+      if (m.id) held.add(m.id);
+      for (const x of m.querySelectorAll('[id]')) held.add(x.id);
+    }
+  }
+  // (One id, the usual case, without a split.)
+  const hits = (v: string | null) => !!v && !!held && (held.has(v) || (/\s/.test(v) && v.split(/\s+/).some((id) => held.has(id))));
+  for (const el of refs) {
+    if (held && !hits(el.getAttribute('aria-labelledby')) && !hits(el.getAttribute('aria-describedby'))
+      && !el.hasAttribute('data-gsb-labelledby') && !el.hasAttribute('data-gsb-describedby')) continue;
+    syncRef(el, r, seen, quick);
+  }
+}
+
 export function syncReaders(doc: Document, reopened?: Set<Element>, everywhere = false): void {
   syncTop(doc, reopened, everywhere);
+  // What the page changed on elements we hid since the watcher last ran, before anything is decided.
+  siteChanged(READER_WATCH?.takeRecords() ?? []);
   const blurred = COVERS('blur');
   // A modal open inside a blurred cover: its own content is what is covered for a reader (never its bar); the cover around it is not
   // marked, or the bar in the modal could not be reached (the modal makes the rest of the page inert by itself).
   const topKid = (el: Element) => !el.classList.contains('gsb-bar') && !!el.parentElement?.hasAttribute(TOP_ATTR) && isTop(el.parentElement, `[${TOP_ATTR}="blur"]:modal`);
   // Inert as well, so links and buttons in a blurred post cannot be reached with the keyboard; lifted while peeking.
   const covered = (el: Element) => (el.matches(blurred) && !peeked(el) && el.getAttribute(TOP_HOLD) !== 'blur') || topKid(el);
-  const marks = `[data-gsb="blur"], [data-gsb-in="blur"], [data-gsb-under="blur"], [data-gsb-hold="blur"], [${TOP_ATTR}="blur"]`;
-  for (const r of [doc, ...shadowRoots()]) {
+  // data-gsb-via: a wrapper on the way to a row kept in view (keepRows) covers its other children.
+  const marks = `[data-gsb="blur"], [data-gsb-in="blur"], [data-gsb-under="blur"], [data-gsb-hold="blur"], [data-gsb-via], [${TOP_ATTR}="blur"]`;
+  const roots = [doc, ...shadowRoots()];
+  // Names and descriptions: each element's answer once for the pass; only a cover inside a shadow root needs the whole walk up for each.
+  const seen = new Map<Element, boolean>();
+  const quick = !roots.some((r) => r !== doc && r.querySelector(COVER_MARKS));
+  // Any mark of a blurred cover or of ours found by the pass (then the watcher is still needed: no second look to know it).
+  let marked = false;
+  for (const r of roots) {
     // One pass over the page. Whatever the cover selector matches carries one of these marks itself or is a child of one:
     // a quick attribute search and a check of those few, instead of running the long selector over the whole page.
-    r.querySelectorAll(`[data-gsb-aria], ${marks}`).forEach((m) => {
-      if (m.hasAttribute('data-gsb-aria') && !covered(m)) {
-        m.removeAttribute('aria-hidden');
-        m.removeAttribute('inert');
-        m.removeAttribute('data-gsb-aria');
-      }
+    r.querySelectorAll(`[${READER_ATTR}], ${marks}`).forEach((m) => {
+      marked = true;
+      if (m.hasAttribute(READER_ATTR) && !covered(m)) giveBackReaders(m);
       if (!m.matches(marks)) return;
       for (const el of [m, ...m.children]) {
-        if (el.hasAttribute('aria-hidden') || el.hasAttribute('inert') || !covered(el)) continue;
-        el.setAttribute('aria-hidden', 'true');
-        el.setAttribute('inert', '');
-        el.setAttribute('data-gsb-aria', '');
+        const mark = el.getAttribute(READER_ATTR);
+        if (mark !== null) {
+          // The page took our aria-hidden or inert off or changed it (a change the watcher did not see): its value is its own from now on.
+          const was = readMark(mark);
+          const hid = el.getAttribute('aria-hidden');
+          if (hid !== 'true' || !el.hasAttribute('inert')) hideFromReaders(el, { hidden: hid === 'true' ? was.hidden : hid, inert: was.inert || !el.hasAttribute('inert') });
+          continue;
+        }
+        if (!covered(el)) continue;
+        // Its own aria-hidden="false" no longer keeps a covered element readable; its own "true" stays, with our inert for the keyboard. Its
+        // own inert stays too, with our aria-hidden, so lifting it later lets no reader in (the watcher puts ours on). Both come back as they
+        // were (giveBackReaders).
+        hideFromReaders(el, { hidden: el.getAttribute('aria-hidden'), inert: !el.hasAttribute('inert') });
+        READER_WATCH?.observe(el, READER_WATCHED);
       }
     });
+    watchRoot(doc, r);
+    // While the page is parsed, names and descriptions wait for the one look at DOMContentLoaded (refsAfterParse): a look over the whole
+    // page in each pass of the parse put DOMContentLoaded later (the saved Reddit control page: 2700 ms against 2380 on most loads).
+    if (doc.readyState !== 'loading') syncRefs(r, seen, quick && r === doc);
+  }
+  READER_WATCH?.takeRecords(); // our own writes
+  // Nothing covered and nothing of ours left anywhere (all shown, or switched off): the watcher stops, so the page pays nothing for it.
+  if (watching && !marked && !roots.some((r) => r.querySelector(`${COVER_MARKS}, [data-gsb-labelledby], [data-gsb-describedby]`))) {
+    READER_WATCH?.disconnect();
+    rootsWatched = new WeakSet();
+    REF_NONE = new WeakSet();
+    watching = false;
   }
   if (topFocus) {
     const t = topFocus as HTMLElement;
@@ -1608,9 +1952,9 @@ export class Scanner {
     return false;
   }
 
-  /** A weak name under a heading that names the game: hide it. Only at Medium and Strict, on a page not about the game as a whole. */
+  /** A weak name (or a short case-sensitive one) under a heading that names the game: hide it. Only at Medium and Strict, on a page not about the game as a whole. */
   private headingHide(parent: Element, found: Found, at: Element): boolean {
-    if (!found.weak.size || this.pageContext || !this.matcher.judgesPosts || !this.headingAbout(parent)) return false;
+    if (!(found.weak.size || found.short?.size) || this.pageContext || !this.matcher.judgesPosts || !this.headingAbout(parent)) return false;
     const res = this.matcher.decide(found, true);
     if (!res) return false;
     this.hide(this.containerFor(parent), this.settleStrict(res, parent), 'heading', at);
@@ -2108,7 +2452,7 @@ export class Scanner {
       const found = this.matcher.inspect(full);
       const own = this.matcher.inspect(typed);
       const more = (a: ReadonlySet<string> | undefined, b: ReadonlySet<string> | undefined) => [...(a ?? [])].some((c) => !b?.has(c));
-      const name = !!(added.strong.size || added.weak.size || added.real?.size) || more(found.strong, own.strong) || more(found.weak, own.weak) || more(found.real, own.real) || found.weakTerms > own.weakTerms;
+      const name = !!(added.strong.size || added.weak.size || added.real?.size || added.short?.size) || more(found.strong, own.strong) || more(found.weak, own.weak) || more(found.real, own.real) || more(found.short, own.short) || found.weakTerms > own.weakTerms;
       const spoil = new Set([...added.spoil, ...[...found.spoil].filter((c) => !own.spoil.has(c))]);
       if (!name && !spoil.size) return;
       const res = this.matcher.decide(found, true, this.pageContext);
@@ -4983,7 +5327,7 @@ export class Scanner {
     if (!TRAILER_WORDS.test(text)) return false;
     const f = this.matcher.inspect(text);
     // The trailer words are spoiler words of the trailers kind themselves; any other kind (a leak, the story) still covers it.
-    return ![...f.spoil].some((c) => c !== 'trailers') && !f.strong.size && !f.real?.size;
+    return ![...f.spoil].some((c) => c !== 'trailers') && !f.strong.size && !f.real?.size && !f.short?.size;
   }
 
   /**
@@ -5056,7 +5400,9 @@ export class Scanner {
     let h = el.closest(HIDDEN);
     // A picture cover the person showed is no cover for the words in it that arrive later: they are read (and covered) on their own, while
     // the picture itself, and a media element in it, stays shown.
-    while (h && h !== el && h.hasAttribute('data-gsb-revealed') && this.shownPictureCovers.has(h) && !el.matches('img, video, picture, canvas, svg') && !el.closest('img, video, picture')) {
+    // The same over a featured player still covered (Adapter.playerCards): a name arriving over it gets its own cover, so the player's one
+    // press does not show it too.
+    while (h && h !== el && ((h.hasAttribute('data-gsb-revealed') && this.shownPictureCovers.has(h)) || (this.coversPlayer(h) && !!el.closest('.html5-video-player'))) && !el.matches('img, video, picture, canvas, svg') && !el.closest('img, video, picture')) {
       h = h.parentElement?.closest(HIDDEN) ?? null;
     }
     if (!h) return false;
@@ -6495,6 +6841,13 @@ export class Scanner {
    * The card itself, or something in it, is covered for its words (not a picture covered by the picture rules). A reply nested
    * inside it (Reddit, YouTube) is a card of its own: its cover says nothing about this card.
    */
+  /** A picture cover on a self-starting player: the picture rules', or the one it takes from the words beside it. Not a cover for its own words. */
+  private coversPlayer(h: Element): boolean {
+    if (!this.heroOf(h) || !h.querySelector('video') || !h.hasAttribute('data-gsb')) return false;
+    const why = h.getAttribute('data-gsb-why');
+    return why === 'near-game' || why === 'media' || this.playerCovers.has(h);
+  }
+
   /** The self-starting player's box around `el` (Adapter.playerCards). */
   private heroOf(el: Element): Element | null {
     return this.opts.playerCards ? el.closest(this.opts.playerCards) : null;

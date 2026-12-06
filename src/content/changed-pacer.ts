@@ -55,6 +55,7 @@ export class ChangedPacer {
 export interface Inspected {
   strong: Set<unknown>;
   weak: Set<unknown>;
+  short?: Set<unknown>;
   context: boolean;
   game?: boolean;
   tied?: boolean;
@@ -121,7 +122,7 @@ export function mightMatch(text: string, inspect: (t: string) => Inspected, spli
 
 function could(f: Inspected): boolean {
   return f.strong.size > 0 || f.weak.size > 0 || f.context || !!f.game || !!f.tied || f.spoil.size > 0 || f.hinted || f.weakTerms > 0 || f.namePair
-    || !!f.real?.size || !!f.pageOnly?.size || !!f.selfMarked?.weak.size || !!f.customFrom?.size;
+    || !!f.real?.size || !!f.short?.size || !!f.pageOnly?.size || !!f.selfMarked?.weak.size || !!f.customFrom?.size;
 }
 
 /** Inline elements: a changed text inside one is read with the line around it. */

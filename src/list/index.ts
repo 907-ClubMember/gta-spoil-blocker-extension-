@@ -37,6 +37,9 @@ export const collapses = (current: number, next: number): boolean => current >= 
 /** Letters, marks, digits, single spaces and plain name punctuation. No control, zero-width, bidi or markup characters. */
 const SAFE_TERM = /^[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} '\u2019&.,:!?#-]*$/u;
 
+/** A short case-sensitive name (Term.cs): two or three letters, nothing else. */
+const SHORT_NAME = /^\p{L}{2,3}$/u;
+
 /** Normalised (NFC) term text, or null when it fails hygiene and must be dropped. */
 export function cleanTermText(text: string, marker = false): string | null {
   const t = text.normalize('NFC');
@@ -101,10 +104,22 @@ export function decodeList(raw: string, storedVersion: number): SpoilerList {
   for (const t of terms) {
     // A bad entry is dropped, not fatal: one odd entry, or a kind only newer versions know, must not block every other update.
     if (!t || typeof t !== 'object') continue;
-    const { t: text, c, s, tr, k, l, o, r, f, p, al } = t as Record<string, unknown>;
+    const { t: text, c, s, tr, k, l, o, r, f, p, al, cs } = t as Record<string, unknown>;
     if (typeof text !== 'string') continue;
     if (typeof c !== 'string' || !cats.has(c)) continue;
     if (s !== 'strong' && s !== 'weak' && s !== 'context') continue;
+    // A short case-sensitive name (Term.cs): only a weak entry of two or three letters, in exactly that form. Anything else with the flag is
+    // dropped, never read as a plain word (a short entry without the flag is dropped by cleanTermText below, as in every build before this one).
+    if (cs === 1 || cs === true) {
+      const short = text.normalize('NFC');
+      // Three UTF-16 units at most: an older build counts units and would keep a longer name (a letter outside the basic plane counts two).
+      if (s !== 'weak' || short.length > 3 || !SHORT_NAME.test(short)) continue;
+      const entry: Term = { t: short, c: c as Term['c'], s, cs: 1 };
+      if (isKind(k)) entry.k = k;
+      if (l === 1 || l === 2 || l === 3) entry.l = l;
+      clean.push(entry);
+      continue;
+    }
     // Kind and raised level are optional: lists made before levels existed carry neither. One this version does not know is
     // ignored, not the whole name: the name stays on the list and its kind is guessed from its category and strength (kindOf).
     const safe = cleanTermText(text, s === 'context');

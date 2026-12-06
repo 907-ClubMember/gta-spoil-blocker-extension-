@@ -36,6 +36,9 @@ export interface MatchResult {
   hits?: string[];
 }
 
+/** A text with anything beyond plain ASCII may need folding before a short name can be seen in it (Matcher.withShort). */
+const NOT_ASCII = /[^\x00-\x7f]/;
+
 /** An @handle: not after a letter or digit (that is an address), then the handle's characters. */
 const MENTION = /(^|[^\p{L}\p{N}_])@[\p{L}\p{N}_]{1,30}/gu;
 
@@ -81,6 +84,9 @@ export interface Found {
   /** Names that wait for a page about the game (Term.pg): they count only when the page is (see decide), never in `weak`. */
   pageOnly?: Set<Category | 'custom'>;
   pageOnlyGroups?: Set<KindGroup | 'custom'>;
+  /** Short case-sensitive names found (Term.cs): they count only beside a game mention (hitsAt), never as a sign of the game. */
+  short?: Set<Category>;
+  shortGroups?: Set<KindGroup>;
   /** Debug mode only: what matched, as "strength category: term". */
   hits?: string[];
 }
@@ -200,6 +206,12 @@ export class Matcher {
   private vocab = new Set<string>();
   /** The words of the game's own name (story markers): "no <game> spoilers" can reach past them. */
   private gameWords = new Set<string>();
+  /** Short case-sensitive names (Term.cs): exact text -> what it hits. Found on the original text, not the lower-cased words (see shortHits). */
+  private shortCs = new Map<string, { c: Category; g: KindGroup; pg: boolean }>();
+  private shortRe: RegExp | null = null;
+  private shortCapsRe: RegExp | null = null;
+  /** The names anywhere, in any case: the cheap first question, so a text without their letters costs one test (withShort). */
+  private shortQuick: RegExp | null = null;
   /** The game's name run together, for splitting it out of longer words (see the constructor and glued). */
   private gameDigit: string[] = [];
   private gameLetterRe: RegExp | null = null;
@@ -262,8 +274,25 @@ export class Matcher {
       list.push(toks.slice(0, -1));
       this.gamePlural.set(key, list);
     }
+    // A short case-sensitive name is no word of the index (everything there is lower-cased): its own exact, whole-word pass (shortHits).
+    for (const t of opts.terms) {
+      if (!t.cs || t.s === 'context' || !opts.categories.has(t.c) || allow.has(normalize(t.t))) continue;
+      this.shortCs.set(t.t.normalize('NFC'), { c: t.c, g: KIND_GROUP[kindOf(t)], pg: !!t.pg });
+    }
+    if (this.shortCs.size) {
+      // Letters only (Term.cs), so nothing in a name needs escaping; the alternatives are tried longest first.
+      const alt = [...this.shortCs.keys()].sort((a, b) => b.length - a.length).join('|');
+      // A whole word: not inside a longer one (letters, marks, digits, _), not an @handle nor the part of an address after the @, and not
+      // the start of a file name or address ("Zob.exe"). Next to Chinese, Japanese, Korean or Thai writing (no spaces) it still stands alone.
+      const word = String.raw`[\p{L}\p{M}\p{N}_]`;
+      const noSpace = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]`;
+      const around = String.raw`(?:(?<![@\p{L}\p{M}\p{N}_])|(?<=${noSpace}))(?:${alt})(?:(?!${word})(?!\.[a-z0-9])|(?=${noSpace}))`;
+      this.shortRe = new RegExp(around, 'gu');
+      this.shortCapsRe = new RegExp(around, 'giu');
+      this.shortQuick = new RegExp(alt, 'iu');
+    }
     // A real person is never a rare made-up name and never matched loosely, whatever else the entry says.
-    for (const t of opts.terms) if (opts.categories.has(t.c) || t.s === 'context') add(t.t, t.c, t.s, KIND_GROUP[kindOf(t)], t.o, t.p ? undefined : t.r, kindOf(t) === 'storyplace' && !t.o ? true : undefined, t.p ? undefined : t.f, t.s === 'context' ? undefined : t.p, t.s === 'weak' && !t.p && !t.r ? t.pg : undefined);
+    for (const t of opts.terms) if (!t.cs && (opts.categories.has(t.c) || t.s === 'context')) add(t.t, t.c, t.s, KIND_GROUP[kindOf(t)], t.o, t.p ? undefined : t.r, kindOf(t) === 'storyplace' && !t.o ? true : undefined, t.p ? undefined : t.f, t.s === 'context' ? undefined : t.p, t.s === 'weak' && !t.p && !t.r ? t.pg : undefined);
     const custom = (list: string[] | undefined, from: CustomFrom) => { for (const w of list ?? []) add(w, 'custom', 'strong', 'custom', undefined, undefined, undefined, undefined, undefined, undefined, from); };
     custom(opts.customWords, 'own');
     custom(opts.accountWords, 'account');
@@ -468,15 +497,65 @@ export class Matcher {
 
   /** What a text holds, without deciding anything. Lets a caller judge a whole post or page. */
   inspect(text: string): Found {
-    const full = this.scan(...this.words(text), !SPOILER_LEAD.test(text) && !TOOL_LEAD.test(text));
+    const scanned = this.scan(...this.words(text), !SPOILER_LEAD.test(text) && !TOOL_LEAD.test(text));
+    const full = this.shortRe ? this.withShort(scanned, text) : scanned;
     if (!text.includes('@')) return full;
     const bare = text.replace(MENTION, '$1 ');
     if (bare === text) return full;
     // A weak name (a first name, a partial, a weak character) inside an @mention is a person's account name, not the character (owner rule):
     // only the weak side is read again without the mentions. A strong name in a handle still covers, and the game's name in a handle still
     // marks the text as about the game.
-    const g = this.scan(...this.words(bare));
+    const g0 = this.scan(...this.words(bare));
+    const g = this.shortRe ? this.withShort(g0, text) : g0;
     return { ...full, weak: g.weak, weakGroups: g.weakGroups, weakTerms: g.weakTerms, namePair: g.namePair, hinted: g.hinted, selfMarked: g.selfMarked, real: g.real, realGroups: g.realGroups, pageOnly: g.pageOnly, pageOnlyGroups: g.pageOnlyGroups };
+  }
+
+  /**
+   * The short case-sensitive names (Term.cs) in the text, as it is written: whole words in exactly that case ("Zob", "Zob's", "Zob/Other"),
+   * not inside a longer word and not as an @handle. A whole line in capitals counts too, but only where the game is named ("ZOB DIES IN
+   * <GAME>"); capitals among lower-case words are shouting, not the name. They count beside a game mention only (hitsAt).
+   */
+  private withShort(found: Found, text: string): Found {
+    if (!this.shortRe || !this.shortCapsRe || !this.shortQuick) return found;
+    // This runs on every text read. Almost none holds the letters: those cost one test, with nothing normalized (plain ASCII) or allocated.
+    // Handles come out first, as written: a name tied to one by an invisible or full-width character is still outside the handle.
+    const bare = text.includes('@') ? text.replace(MENTION, '$1 ') : text;
+    const plain = NOT_ASCII.test(bare) ? bare.replace(/[\u200b-\u200d\u2060\ufeff\u00ad]/g, '').normalize('NFKC') : bare;
+    if (!this.shortQuick.test(plain)) return found;
+    let short: Set<Category> | null = null;
+    let groups: Set<KindGroup> | null = null;
+    let pageOnly: Set<Category | 'custom'> | null = null;
+    let pageOnlyGroups: Set<KindGroup | 'custom'> | null = null;
+    const put = (e: { c: Category; g: KindGroup; pg: boolean }) => {
+      if (e.pg) {
+        (pageOnly ??= new Set(found.pageOnly ?? [])).add(e.c);
+        (pageOnlyGroups ??= new Set(found.pageOnlyGroups ?? [])).add(e.g);
+      } else {
+        (short ??= new Set()).add(e.c);
+        (groups ??= new Set()).add(e.g);
+      }
+    };
+    for (const m of plain.matchAll(this.shortRe)) {
+      const e = this.shortCs.get(m[0]);
+      if (e) put(e);
+    }
+    // In capitals: a line with no lower-case letter in it that names the game itself.
+    if (found.game && /\p{Lu}/u.test(plain)) {
+      for (const line of plain.split(/[\r\n]+/)) {
+        if (/\p{Ll}/u.test(line)) continue;
+        const hits = [...line.matchAll(this.shortCapsRe)];
+        if (!hits.length || !this.namesGame(line)) continue;
+        for (const m of hits) {
+          const e = [...this.shortCs].find(([k]) => k.toUpperCase() === m[0].toUpperCase())?.[1];
+          if (e) put(e);
+        }
+      }
+    }
+    // (Set inside put: the compiler does not see that.)
+    const hit = short as Set<Category> | null;
+    const onPage = pageOnly as Set<Category | 'custom'> | null;
+    if (!hit && !onPage) return found;
+    return { ...found, ...(hit ? { short: hit, shortGroups: groups! } : {}), ...(onPage ? { pageOnly: onPage, pageOnlyGroups: pageOnlyGroups! } : {}) };
   }
 
   /**
@@ -519,6 +598,12 @@ export class Matcher {
     if (level !== 'light' && found.real?.size && (found.context || pageHasContext)) {
       hit = new Set([...hit, ...found.real]);
       grp = new Set([...grp, ...(found.realGroups ?? [])]);
+    }
+
+    // A short case-sensitive name counts beside a game mention (in the text or around it) and on Strict too, never alone, never on Light.
+    if (level !== 'light' && found.short?.size && (found.context || pageHasContext)) {
+      hit = new Set([...hit, ...found.short]);
+      grp = new Set([...grp, ...(found.shortGroups ?? [])]);
     }
 
     if (level !== 'light' && onPage && found.pageOnly?.size) {

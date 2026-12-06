@@ -61,5 +61,6 @@ export function shapeTerms(terms: Term[], s: ShapeSettings): Term[] {
     const weakened = (mode === 'mention' || s.categoryModes[t.c] === 'mention') && t.s !== 'context';
     out.push(weakened ? { ...t, s: 'weak', pg: true } : t);
   }
-  return out;
+  // A short case-sensitive name (Term.cs) is either on, hiding only beside a game mention, or off: it is never a marker.
+  return out.filter((t) => !t.cs || t.s !== 'context');
 }

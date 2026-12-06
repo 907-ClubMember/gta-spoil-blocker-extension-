@@ -479,8 +479,11 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
-    "v0_1_25": [
-      "Long Wikipedia pages are now covered right through within about a second of loading."
+    "v0_1_26": [
+      "Screen readers no longer read covered text in several places where they still could.",
+      "A spoiler name of only two or three letters on the list can now be covered, written exactly that way near a mention of the game.",
+      "On a YouTube channel page, a spoiler name that appears over the covered main video now gets its own cover.",
+      "On Wikipedia, a few more story hints are covered and less ordinary text is."
     ],
     "v0_1_16": [
       "Covered text can no longer show its name in a hover tooltip on links and buttons inside comments and replies.",

@@ -52,6 +52,12 @@ export interface Term {
    * hides only on a page about the game, not because the post or thread beside it names the game.
    */
   pg?: true;
+  /**
+   * A short name (2 or 3 letters) that is only itself in this exact case, as a whole word: "Zob", not "zob", "Zobs" or "@Zob". It hides
+   * only beside a mention of the game (never alone, never on Light) and never marks a page as about the game. Always listed as a weak
+   * entry: every build before this one drops an entry under 4 letters, so it is dropped harmlessly there.
+   */
+  cs?: 1;
 }
 
 /** The published list, after decoding. */
