@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.1.27
+
+### Highlights
+
+- Pop-ups and menus opened from inside a covered post are now covered in more cases, before they appear on screen.
+- A dialog opened inside a hidden post now gets a bar to show it in more cases, so the page is not left blocked by a box you cannot see until you press Esc.
+- On Wikipedia, reference titles about how players reacted to a big story moment are now covered.
+- On Reddit, part of the sidebar shows for a moment less often when you scroll fast.
+
+### Fixes
+
+#### All sites
+- Pop-ups and menus opened from inside a covered post are now covered in more cases, before they appear on screen.
+- A dialog opened inside a hidden post now gets a bar to show it in more cases, so the page is not left blocked by a box you cannot see until you press Esc.
+
+#### Reddit
+- On Reddit, part of the sidebar shows for a moment less often when you scroll fast.
+
+#### Wikipedia
+- On Wikipedia, reference titles about how players reacted to a big story moment are now covered.
+
 ## 0.1.26
 
 ### Highlights

@@ -788,6 +788,36 @@ export function syncReaders(doc: Document, reopened?: Set<Element>, everywhere =
 
 /** The parent along the flat tree (a slotted element's slot, a shadow root's host). */
 const flatUp = (e: Element): Element | null => e.assignedSlot ?? e.parentElement ?? ((e.parentNode as ShadowRoot | null)?.host ?? null);
+/** The built-in tags that can hold a shadow root (attachShadow's list); any custom element can too. */
+const ROOT_TAGS = new Set(['article', 'aside', 'blockquote', 'body', 'div', 'footer', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'header', 'main', 'nav', 'p', 'section', 'span']);
+/**
+ * The shadow root on `e`, open or closed: a closed one through chrome.dom.openOrClosedShadowRoot (content scripts, no permission). One call
+ * into the extension per element, so in a walk only custom elements are asked (a closed root on a built-in tag is passed over there);
+ * `wide` asks the built-in tags that take a root too (a single element). Null with no root, or no such call (an older browser, the test DOM).
+ */
+export function rootOf(e: Element, wide = false): ShadowRoot | null {
+  if (e.shadowRoot) return e.shadowRoot;
+  if (!e.localName.includes('-') && !(wide && ROOT_TAGS.has(e.localName))) return null;
+  try {
+    return (globalThis as unknown as { chrome?: { dom?: { openOrClosedShadowRoot?: (e: Element) => ShadowRoot | null } } }).chrome?.dom?.openOrClosedShadowRoot?.(e) ?? null;
+  } catch {
+    return null;
+  }
+}
+/** Where an event happened, through closed roots too: their part of the path is hidden from us, and the focus inside one is found
+ *  through it (a focus event only: a press inside a closed root is seen from its host, see lateRoots). */
+export function deepTarget(e: Event): Element | null {
+  const first = e.composedPath()[0];
+  if (!(first instanceof Element)) return null;
+  let t: Element = first;
+  if (e.type !== 'focusin') return t;
+  for (let i = 0; i < 16; i++) {
+    const a = rootOf(t, true)?.activeElement;
+    if (!a || a === t) break;
+    t = a;
+  }
+  return t;
+}
 const COVER_MODES: HideMode[] = ['blur', 'collapse', 'remove'];
 /** `e.matches(sel)` for the top-layer states, false where the engine does not know them (an older browser, the test DOM). */
 const isTop = (e: Element, sel: string): boolean => {
@@ -818,6 +848,24 @@ const REMAKE_QUIET_MS = 3000;
  *  looks at these only, never the whole page. */
 const TOP_SEEN = new Set<Element>();
 const TOP_MARKED = new Set<Element>();
+/** Set when a root found by now held an open one (seedTop): the next look runs syncTop (topFresh). */
+let topFound = false;
+/** A shadow root just found (#11): its toggle events and open attributes were not watched until now, so a dialog or popover already open
+ *  in it is looked for in it once (that root only, not the roots inside it: they are found on their own). */
+function seedTop(r: ShadowRoot): void {
+  for (const e of r.querySelectorAll('dialog[open], [popover]')) {
+    if (isTop(e, ':modal, :popover-open')) (TOP_SEEN.add(e), (topFound = true));
+  }
+}
+/** Whether a root found since the last call held an open dialog or popover (seedTop): then syncTop must run. */
+export function topFresh(): boolean {
+  const f = topFound;
+  topFound = false;
+  return f;
+}
+/** Custom elements inside covers that had no shadow root when the cover was made (noteRoots): one may get it later (a menu the site
+ *  builds on first use), with no change the page watcher sees. Looked at on a press or a focus (lateRoots), never on a timer. */
+const LATE_HOSTS = new Set<Element>();
 
 const COVER_SELS = COVER_MODES.map((mode) => [mode, COVERS(mode)] as const);
 /** The nearest cover on `t` or around it along the flat tree, its mode, and whether it is peeked (held open). On `t` itself: a dialog that
@@ -879,7 +927,12 @@ export function syncTop(doc: Document, reopened?: Set<Element>, everywhere = fal
   }
   for (const e of reopened ?? []) TOP_SEEN.add(e);
   let f: Element | null = doc.fullscreenElement ?? null;
-  while (f?.shadowRoot?.fullscreenElement) f = f.shadowRoot.fullscreenElement;
+  // Into its shadow roots, closed ones too (rootOf).
+  while (f) {
+    const inner: Element | null = rootOf(f, true)?.fullscreenElement ?? null;
+    if (!inner || inner === f) break;
+    f = inner;
+  }
   if (f) TOP_SEEN.add(f);
   const open = new Set<Element>();
   for (const e of TOP_SEEN) {
@@ -2296,24 +2349,39 @@ export class Scanner {
     this.shadowSeen.add(sr);
     ROOTS.add(sr);
     this.opts.onShadowRoot?.(sr);
+    seedTop(sr);
+    return true;
+  }
+
+  /** A root not known yet is known from now on (handed to the page watcher) and what is open in it is looked for (seedTop). False when known. */
+  private knowRoot(sr: ShadowRoot): boolean {
+    if (ROOTS.has(sr)) return false;
+    ROOTS.add(sr);
+    this.opts.onShadowRoot?.(sr);
+    seedTop(sr);
     return true;
   }
 
   /**
    * Shadow roots inside a new cover are known from now on (not read here: a root is read when its turn comes, as before), so a modal
-   * opened in one is seen at once: the page watcher sees its open attribute, and syncTop finds it.
+   * opened in one is seen at once: the page watcher sees its open attribute, and syncTop finds it. Closed ones too, on custom elements
+   * (rootOf; #11: a modal in one was drawn sharp). A custom element with no root yet may get one later (LATE_HOSTS, lateRoots).
    */
-  private noteRoots(el: Element): void {
-    const walk = (r: ParentNode) => {
-      for (const e of r.querySelectorAll('*')) {
-        const sr = e.shadowRoot;
-        if (!sr || ROOTS.has(sr)) continue;
-        ROOTS.add(sr);
-        this.opts.onShadowRoot?.(sr);
-        walk(sr);
+  private noteRoots(el: ParentNode): void {
+    for (const e of el.querySelectorAll('*')) {
+      // Still waiting for a root (LATE_HOSTS): not asked again by each cover around it, lateRoots asks it on a press or a focus. One
+      // that has an open root now is taken off the list and its root known here, as before.
+      if (LATE_HOSTS.has(e)) {
+        if (!e.shadowRoot) continue;
+        LATE_HOSTS.delete(e);
       }
-    };
-    walk(el);
+      const sr = rootOf(e);
+      if (!sr) {
+        if (e.localName.includes('-')) LATE_HOSTS.add(e);
+        continue;
+      }
+      if (this.knowRoot(sr)) this.noteRoots(sr);
+    }
   }
 
   /**
@@ -2322,13 +2390,44 @@ export class Scanner {
    */
   noteRootsAround(el: Element): boolean {
     let found = false;
-    for (let r = el.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) {
-      if (ROOTS.has(r)) continue;
-      ROOTS.add(r);
-      this.opts.onShadowRoot?.(r);
-      found = true;
+    for (let r = el.getRootNode(); r instanceof ShadowRoot; r = r.host.getRootNode()) if (this.knowRoot(r)) found = true;
+    return found;
+  }
+
+  /**
+   * #11: a custom element in a cover that got its shadow root after the cover was made (LATE_HOSTS, closed ones too) is known from now on,
+   * with the roots inside it, and what is open in it is looked for (seedTop). Its toggle events stay in that root, so content.ts calls this
+   * on a press or a focus, in the next animation frame (after the site's own handlers, before the frame is drawn). Costs a look at each
+   * such element still waiting; nothing while there are none. True when one was new.
+   */
+  lateRoots(): boolean {
+    let found = false;
+    for (const h of LATE_HOSTS) {
+      // Its cover gone (shown, cleared, a restart): no longer waited for, or every press on a long feed looks at all of them. A new
+      // cover around it lists it again (noteRoots).
+      if (!coverAround(h)) LATE_HOSTS.delete(h);
+      else if (this.lateRoot(h)) found = true;
     }
     return found;
+  }
+
+  /** One element of LATE_HOSTS (lateRoots): its root, if it has one now, known from now on. True when that root was new. */
+  private lateRoot(h: Element): boolean {
+    if (!h.isConnected) {
+      LATE_HOSTS.delete(h);
+      return false;
+    }
+    const sr = rootOf(h);
+    if (!sr) return false;
+    LATE_HOSTS.delete(h);
+    if (!this.knowRoot(sr)) return false;
+    this.noteRoots(sr);
+    return true;
+  }
+
+  /** Whether some custom element in a cover still has no shadow root (lateRoots has something to look at). */
+  get lateHosts(): boolean {
+    return LATE_HOSTS.size > 0;
   }
 
   /** Whether some custom element is still waiting for its definition (content.ts keeps calling lateShadows meanwhile). */
@@ -2345,10 +2444,16 @@ export class Scanner {
     const found: ShadowRoot[] = [];
     for (const el of this.undefinedHosts) {
       if (el.shadowRoot && this.takeRoot(el.shadowRoot)) found.push(el.shadowRoot);
-      if (!el.isConnected || el.matches(':defined')) this.undefinedHosts.delete(el);
+      if (!el.isConnected || el.matches(':defined')) {
+        this.undefinedHosts.delete(el);
+        // Defined now: a closed root it got is seen through rootOf only. One in a cover is known from now on, not read (as noteRoots).
+        if (LATE_HOSTS.has(el)) this.lateRoot(el);
+      }
     }
     if (everywhere) {
       for (const r of [this.doc, ...shadowRoots()]) for (const el of r.querySelectorAll('*')) if (el.shadowRoot && this.takeRoot(el.shadowRoot)) found.push(el.shadowRoot);
+      // A root put on an element in a cover since, by a script with no press or focus (#11): found here at the latest.
+      this.lateRoots();
     }
     return found;
   }
@@ -5856,7 +5961,8 @@ export class Scanner {
 
   private styleRoot(r: ShadowRoot): void {
     let st = ROOT_STYLES.get(r);
-    if (!st) {
+    // Gone when the page built the root's content again (innerHTML): put back, or no cover in there draws anything.
+    if (!st || st.parentNode !== r) {
       st = this.doc.createElement('style');
       st.setAttribute('data-gsb-style', '');
       r.append(st);
@@ -7275,6 +7381,8 @@ export class Scanner {
    */
   prune(): void {
     this.releaseStrayMedia();
+    // Custom elements in covers waiting for a root (lateRoots) that left the page.
+    for (const h of LATE_HOSTS) if (!h.isConnected) LATE_HOSTS.delete(h);
     // Pictures watched for their first size that left the page without one.
     for (const el of this.unlaidSet) if (!el.isConnected) { this.unlaid?.unobserve(el); this.unlaidSet.delete(el); }
     const mine = new Set<Element>();

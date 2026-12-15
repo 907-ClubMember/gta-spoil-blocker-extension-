@@ -29,8 +29,12 @@ const NAME_WORD = /(?<=[\p{Ll}\p{N},;:)] )\p{Lu}[\p{L}'\u2019-]{2,}/u;
  */
 export const castCredit = (text: string): boolean => CAST_VERB.test(text) && NAME_WORD.test(text) && CAST_SHAPE.test(text);
 
-/** Words that tell story in a reference's TITLE only (a headline about "the story", "a character", a partner, a voice in it or what it has to say); in the article's prose they are ordinary. */
-export const TITLE_TALK = /(?<![\p{L}])(?:story(?:line)?|characters?|partners?|relationships?|woman|male|men|co-?stars?|hero|love|actors?|actress(?:es)?|women|husbands?|wife|lends? (?:(?:their|his|her) )?voices? to|on being in|can (?:\p{L}+ ){1,3}in the game|trying to say about)(?![\p{L}])/iu;
+/**
+ * Words that tell story in a reference's TITLE only (a headline about "the story", "a character", a partner, a voice in it or what it has to say,
+ * or how players took an ending, a twist or a death in it); in the article's prose they are ordinary. The same reaction to a trailer, price or
+ * patch is not.
+ */
+export const TITLE_TALK = /(?<![\p{L}])(?:story(?:line)?|characters?|partners?|relationships?|woman|male|men|co-?stars?|hero|love|actors?|actress(?:es)?|women|husbands?|wife|lends? (?:(?:their|his|her) )?voices? to|on being in|can (?:\p{L}+ ){1,3}in the game|trying to say about|(?:fans?|players?|gamers?|fanbase|internet|everyone)(?: [\p{L}'’]+){0,3} (?:react(?:s|ed|ing)?|reactions?|furious|mad|angry|upset|heartbroken|devastated|shocked|stunned|divided|split|outraged|emotional|crying|in tears|reeling|talking|arguing|obsessed|traumati[sz]ed|gutted|losing it|freaking out|can['’]t get over)(?: (?:about|over|at|to|by|after|with|following|from|on))? (?:[\p{L}'’-]+ ){0,3}(?:(?<!(?:season|beta|trailers?|trailer['’]s|stream|showcase|event|sale) )(?:endings?|finale)|twists?|betrayal|cliffhanger|epilogue|\p{L}+['’]s? death))(?![\p{L}])/iu;
 
 /**
  * The names a sentence of the article may keep readable when they are all it holds: the entries the list marks as announced before

@@ -1,7 +1,7 @@
 import { accountKeys, accountWords } from '../accounts';
 import { Matcher, labelFor } from '../matcher';
 import { articleRelaxed, readableNames, nearEntries } from '../content/article-words';
-import { Scanner, giveBackFilter, giveBackMedia, guardBars, shadowRoots, syncReaders, preTop, topMatters, topTouched } from '../content/scanner';
+import { Scanner, deepTarget, giveBackFilter, giveBackMedia, guardBars, shadowRoots, syncReaders, preTop, topFresh, topMatters, topTouched } from '../content/scanner';
 import { activeList, builtinList } from '../list/store';
 import { CATEGORIES, type SpoilerList } from '../types';
 import { shapeTerms } from '../levels';
@@ -547,24 +547,43 @@ export default defineContentScript({
       };
       const onFull = () => { if (scanner === sc) syncReaders(document); };
       // A modal opened in a shadow root not known yet (put on its host after the post was covered): its open attribute is not watched
-      // there, but opening it moves the focus into it. Only a root not known yet costs a look.
-      const onFocus = (e: Event) => {
-        const t = e.composedPath()[0];
-        if (scanner !== sc || !(t instanceof Element) || t.getRootNode() === document || !sc.noteRootsAround(t)) return;
-        queueMicrotask(() => { if (scanner === sc) syncReaders(document, undefined, true); });
+      // there, but opening it moves the focus into it (through a closed root too, deepTarget). Only a root not known yet costs a look, at
+      // that root only (seedTop, #11: no search of the whole page).
+      // #11 (b): a popover in such a root sends nothing out of it, but a press (or a focus) comes before it opens: in the next animation
+      // frame (after the site's handlers, before that frame is drawn) the custom elements in covers that had no root are looked at again
+      // (lateRoots), and what is open in a root found then is covered. A popover a script opens there with no press or focus is seen at the
+      // 3 s / 10 s look only. Free while no such element waits and the event is in no shadow root.
+      const ENTER_EVENTS = ['focusin', 'pointerdown', 'click'];
+      let enterFrame: number | undefined;
+      const onEnter = (e: Event) => {
+        if (scanner !== sc) return;
+        const tg = e.target;
+        // From the document, a target in no shadow root is in the page itself (not a host): nothing to note around it.
+        const t = tg instanceof Element && (tg.shadowRoot || tg.getRootNode() !== document || e.type === 'focusin') ? deepTarget(e) : null;
+        const fresh = !!t && t.getRootNode() !== document && sc.noteRootsAround(t);
+        // The focus moves into a modal as it opens: covered now (a microtask, before the frame is drawn), as before.
+        if (fresh && e.type === 'focusin' && topFresh()) queueMicrotask(() => { if (scanner === sc) syncReaders(document); });
+        if ((!fresh && !sc.lateHosts) || enterFrame !== undefined) return;
+        enterFrame = requestAnimationFrame(() => {
+          enterFrame = undefined;
+          if (scanner !== sc) return;
+          sc.lateRoots();
+          if (topFresh()) syncReaders(document);
+        });
       };
-      const toggleRoots: (Document | ShadowRoot)[] = [document];
+      const toggleRoots = new Set<Document | ShadowRoot>([document]);
       document.addEventListener('beforetoggle', onToggle, true);
       document.addEventListener('fullscreenchange', onFull, true);
-      document.addEventListener('focusin', onFocus, true);
+      for (const type of ENTER_EVENTS) document.addEventListener(type, onEnter, true);
       untop = () => {
         for (const r of toggleRoots) r.removeEventListener('beforetoggle', onToggle, true);
         document.removeEventListener('fullscreenchange', onFull, true);
-        document.removeEventListener('focusin', onFocus, true);
+        for (const type of ENTER_EVENTS) document.removeEventListener(type, onEnter, true);
+        if (enterFrame !== undefined) cancelAnimationFrame(enterFrame);
       };
       const dark = blackoutOn(s, list.release, Date.now());
       const readable = readableNames(list.terms, s, DEFAULT_SETTINGS, dark);
-      const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.push(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
+      const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.add(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
       scanner = sc;
       // A title swapped before this start (the tab shows our label): the new scan reads the page's own one.
       if (isTop && shownTitle !== null && document.title === shownTitle) sc.setRealTitle(realTitle, shownTitle);
@@ -1126,7 +1145,9 @@ export default defineContentScript({
         }
         step('quiet', () => sc.quiet());
         // Reading every cover on a big page costs a few milliseconds: only when one was put on or taken off since last time.
-        if (sc.changes !== synced) {
+        // ...or when a shadow root found in this pass held an open dialog or popover (seedTop, #11).
+        const topNew = topFresh();
+        if (sc.changes !== synced || topNew) {
           synced = sc.changes;
           step('readers', () => syncReaders(document));
         }
@@ -1173,6 +1194,8 @@ export default defineContentScript({
       const lookLate = (everywhere = false) => {
         if (scanner !== sc) return;
         const roots = sc.lateShadows(everywhere);
+        // A root found now held an open dialog or popover (seedTop, #11): covered now, read or not.
+        if (topFresh()) syncReaders(document);
         if (!roots.length) return;
         for (const r of roots) queue.add(r);
         if (timer === undefined) drain();
@@ -1189,7 +1212,14 @@ export default defineContentScript({
         if (lateFrame === undefined) lateFrame = requestAnimationFrame(lateTick);
       }
       watchLate();
-      for (const ms of [3000, 10000]) staleTimers.push(window.setTimeout(() => lookLate(true), ms));
+      // The whole-page look (one read of every element) at 3 s and 10 s, and at load (below).
+      const wholeLook = () => lookLate(true);
+      staleTimers.push(window.setTimeout(wholeLook, 3000));
+      staleTimers.push(window.setTimeout(wholeLook, 10000));
+      // And once when the page has loaded: a root a page script put on after its card was covered (a plain element, so nothing waits for
+      // it) is otherwise unwatched until the 3 s look, and a modal opened in it meanwhile, inside a hidden card, has no bar: the reader
+      // cannot focus into it either, so nothing else shows it. After load, so it stands in no first paint's way.
+      if (document.readyState !== 'complete') window.addEventListener('load', wholeLook, { once: true });
 
       /** A throw of a record in the last callback, for the browser once the callback is done (see onChanges). */
       let callbackThrow: { e: unknown } | undefined;
@@ -1379,8 +1409,13 @@ export default defineContentScript({
       // Lazy-loaded pictures get their address and description after they are added, so those attributes are watched too,
       // and so are link addresses (spoiler accounts).
       observer.observe(document.documentElement, watchOpts);
-      // The page watcher does not see inside shadow roots: each one found is watched on its own.
-      for (const r of shadowRoots()) observer.observe(r, watchOpts);
+      // The page watcher does not see inside shadow roots: each one found is watched on its own, its toggle events too (a closed root
+      // known from an earlier start is never read again, so this start's scan does not hand it over: #11).
+      for (const r of shadowRoots()) {
+        observer.observe(r, watchOpts);
+        r.addEventListener('beforetoggle', onToggle, true);
+        toggleRoots.add(r);
+      }
       if (firstThrow) {
         const { e } = firstThrow;
         if (timer === undefined) timer = window.setTimeout(drain, 0);
@@ -1529,6 +1564,11 @@ export default defineContentScript({
       let speed = 0, speedAt = 0, speedY = 0;
       let speedOf: EventTarget | null = null;
       let lastLook = -Infinity;
+      /** The window's top at the last look (NaN: no look yet): what it scrolled past since is walked by the next look. */
+      let lookY = NaN;
+      /** Looks that tried the passed span and ran out (see SPAN_TRIES). */
+      let spanTries = 0;
+      const SPAN_TRIES = 3;
       let sweepTokens = 2 * SWEEP_CLAIMS;
       const sweep = () => {
         const body = document.body;
@@ -1586,8 +1626,31 @@ export default defineContentScript({
           }
           // A screen ahead, or as far as the scroll goes in 2.5 looks when it is faster (at most SWEEP_SCREENS screens).
           const far = performance.now() - speedAt < 2 * SCROLL_LOOK_MS ? Math.min(SWEEP_SCREENS * vh, Math.max(vh, 2.5 * speed * SCROLL_LOOK_MS)) : vh;
-          for (const [top, bottom] of down ? [[vh, vh + far], [-vh, 0]] : [[-far, 0], [vh, 2 * vh]]) {
-            if (!more || !(more = walkBand([[body, false, 0, null]], body, top!, bottom!, tw, room - now.length, soon))) break;
+          // What the window went past since the last look (a fast scroll while the page was busy: no look on those frames) was on screen. It
+          // is walked after the bands of before (what is about to come into view first), with a share of the claims kept for it, and the last
+          // look's place moves on only once it is walked whole (a look that runs out leaves it to the next). The side is where the window went,
+          // not the way of the last scroll event (down, then a little back up: the span is above).
+          const y = window.scrollY;
+          const moved = Number.isNaN(lookY) ? 0 : y - lookY;
+          const passed = Math.min(SWEEP_SCREENS * vh, Math.abs(moved));
+          const extra = passed > vh || (moved !== 0 && moved > 0 !== down && passed > 0);
+          const keep = extra ? Math.floor((room - now.length) / 3) : 0;
+          // Whether the screen behind (the second band) was walked whole: if not, the passed span starts at the window's edge.
+          let behindDone = false;
+          for (const [i, [top, bottom]] of (down ? [[vh, vh + far], [-vh, 0]] : [[-far, 0], [vh, 2 * vh]]).entries()) {
+            if (!more || !(more = walkBand([[body, false, 0, null]], body, top!, bottom!, tw, room - now.length - keep, soon))) break;
+            if (i === 1) behindDone = true;
+          }
+          // The bands of before may have stopped at their share of the claims (not for time): the span still has the rest.
+          if (extra && (more || (soon.length >= room - now.length - keep && performance.now() - tw <= SWEEP_MS))) {
+            // Beyond the screen behind already walked (or all of it on the other side than the last scroll's way).
+            const span = moved > 0 ? [-passed, down && behindDone ? -vh : 0] : [!down && behindDone ? 2 * vh : vh, vh + passed];
+            if (span[0]! < span[1]!) more = walkBand([[body, false, 0, null]], body, span[0]!, span[1]!, tw, room - now.length, soon);
+          }
+          // Walked whole, or tried for SPAN_TRIES looks (a page whose walks always run out would otherwise keep the reserve for good).
+          if (!extra || more || ++spanTries >= SPAN_TRIES) {
+            lookY = y;
+            spanTries = 0;
           }
           if (hitThrew) throw hitThrew.e;
         } finally {
