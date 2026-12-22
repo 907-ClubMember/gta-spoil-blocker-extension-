@@ -2422,6 +2422,7 @@ export class Scanner {
     // section, a new child of the article's box, the box itself) is judged below, before it is drawn.
     // Nor one with a heading or a story box beside it (a wrapper's own flat section), nor one read after the page was retitled.
     if (root && this.article?.isConnected && this.sections && this.title() === this.sectionsTitle && !mayChangeSections(root, this.article) && !besideHeading(root, this.article)) {
+      this.coverCategories();
       if (this.matcher.coversStory && mayChangeNotes(root, this.article)) this.coverStory(this.article, this.sections.filter((x) => x.isConnected), root);
       return;
     }
@@ -2440,7 +2441,17 @@ export class Scanner {
     this.sections = this.matcher.coversStory
       ? [...storySections(body, this.addOnly ? (t) => this.matcher.namesGame(t) : undefined), ...wholeTables(body, this.addOnly)]
       : [];
+    this.coverCategories();
     if (this.matcher.coversStory) this.coverStory(body, this.sections, root, known);
+  }
+
+  /**
+   * The category list under an article about the game itself (not under a world article): its links tell premise and events. It is outside
+   * the article's own text, and the page's last part: asked by its id with every read, so it does not wait for its own turn.
+   */
+  private coverCategories(): void {
+    const el = this.article && !this.addOnly && this.matcher.coversStory ? this.doc.getElementById('catlinks') : null;
+    if (el?.querySelector('li') && !this.skip(el)) this.hide(el, { categories: ['story'], custom: false }, 'story-section', el);
   }
 
   /** Covers the story sections and, at most about every 150 ms, what hangs on them (the notes, names and contents). */

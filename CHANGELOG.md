@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.29
+
+### Highlights
+
+- On Wikipedia, the category list at the end of pages about the game is now hidden.
+
+### Fixes
+
+#### Wikipedia
+- On Wikipedia, the category list at the end of pages about the game is now hidden.
+
 ## 0.1.28
 
 ### Highlights
