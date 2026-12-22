@@ -59,6 +59,8 @@ export const NOT_COMPARED: (keyof Settings)[] = [
   'enabled', 'categories', 'customBase', 'storyFinished', 'debugWhy',
   'sites', 'siteGroups', 'customWords', 'allowWords', 'hintWords', 'blockedAccounts', 'allowAccounts', 'allowSites', 'blockSites',
   'pausedUntil', 'startDate', 'endDate', 'timerOff', 'blackoutDays', 'blackoutFrom', 'blackoutZone',
+  // Set from the popup, on the one site it is for.
+  'mapShow',
 ];
 /** Settings inside a fold of their card, which a jump opens. */
 export const KEY_FOLD: Partial<Record<DiffKey, string>> = { hideMode: TEXT.looksOwn };

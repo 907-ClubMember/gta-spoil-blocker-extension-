@@ -1,3 +1,4 @@
+import { ENTRY } from '../content/site-entries';
 import { hostMatches } from '../settings';
 import { GOOGLE_HOSTS } from './official';
 
@@ -9,6 +10,16 @@ import { GOOGLE_HOSTS } from './official';
  */
 export interface Adapter {
   name: string;
+  /** A fan map of the game: its entries are covered by category and by their words (content/site-entries.ts). */
+  entries?: boolean;
+  /** Blocks of one thread or guide: once any of them names the game, the whole page is about it (contextPath only). */
+  contextBlocks?: string;
+  /** The addresses where contextBlocks count (a thread or a guide, never a list of them). */
+  contextPath?: RegExp;
+  /** Parts judged as strictly as a story article (coverEntry) while the page is about the game. */
+  strictBlocks?: string;
+  /** More strictBlocks, only on a discussion thread page (path has /discussions/), never on an item's detail page. */
+  threadStrictBlocks?: string;
   hosts: string[];
   /** Only on addresses whose path matches (a part of a site that works differently, such as YouTube's live-chat frame). Wins over the host's other rule. */
   path?: RegExp;
@@ -153,6 +164,13 @@ export interface Adapter {
   /** Blurred covers take their own clicks and stop them: none reaches the site's own handler under a covered picture. */
   swallowClicks?: boolean;
   /**
+   * A video lies under a see-through click layer of the site, beside a larger decorative copy of its picture (Instagram's reels): the two
+   * covers are one (one label shows both), and a press on a label under such a layer is the label's.
+   */
+  videoLayers?: boolean;
+  /** A see-through click layer of the site can lie over the label of a picture matching this selector (Reddit's search): a press on that label is the label's. */
+  clickLayers?: string;
+  /**
    * A post's own pictures that are cards of their own (Instagram's carousel slides): judged with the post around them (its caption names the
    * game, so they are next to it), and one press shows them with it. A comment is never one (`commentsInside`).
    */
@@ -216,7 +234,15 @@ const FB_MAIN = `[role="dialog"] ${FB_TOP}, body:not(:has([role="dialog"] ${FB_T
 const FB_THREAD = /^\/(?:groups\/[^/]+\/(?:posts|permalink)\/[^/?#]+|(?!groups\/|permalink\.php)[^/]+\/posts\/[^/?#]+|permalink\.php\?(?:[^#]*&)?story_fbid=([^&#]+))/;
 
 
+const REDDIT_THUMBS = '.thing a.thumbnail img, shreddit-post [slot="thumbnail"] img, shreddit-post img[slot="thumbnail"], faceplate-img[data-testid="search_post_thumbnail"]';
 export const ADAPTERS: Adapter[] = [
+  {
+    name: 'GTA 6 fan map',
+    // The site's own address; the old one (fbritoferreira.github.io/gta6/) now only sends people there.
+    hosts: ['gta6.fbritoferreira.com'],
+    containers: ENTRY,
+    entries: true,
+  },
   {
     name: 'YouTube',
     hosts: ['youtube.com'],
@@ -273,6 +299,7 @@ export const ADAPTERS: Adapter[] = [
   {
     name: 'Reddit',
     hosts: ['reddit.com'],
+    clickLayers: `${REDDIT_THUMBS}, .is-search-results-page shreddit-aspect-ratio`,
     containers: [
       'shreddit-post', 'shreddit-comment', '[data-testid="post-container"]', '.thing', '.search-result',
       // Search page: one result card, and the suggested-search chips above the results.
@@ -303,7 +330,7 @@ export const ADAPTERS: Adapter[] = [
     keepParts: { 'shreddit-post': '[slot="credit-bar"], [data-testid="action-row"]' },
     // The "more posts" feed after the comments is not part of the thread.
     threadEnd: '#mosaic-pdp-feed',
-    thumbs: '.thing a.thumbnail img, shreddit-post [slot="thumbnail"] img, shreddit-post img[slot="thumbnail"], faceplate-img[data-testid="search_post_thumbnail"]',
+    thumbs: REDDIT_THUMBS,
     replyAreas: 'faceplate-partial[slot="children"], a[slot="more-comments-permalink"], .thing.morechildren',
     // A picture-only post on a page about the game: the picture is covered, not the post (its author row, title, votes and comments stay).
     mediaPostPictures: true,
@@ -444,6 +471,7 @@ export const ADAPTERS: Adapter[] = [
     // A post's pictures sit in its own buttons and links (read live): a double-click there likes the post. A covered picture takes the
     // click itself; only its bar shows it.
     swallowClicks: true,
+    videoLayers: true,
     threads: `${IG_COMMENT}, ${IG_LONE}`,
     replyAreas: 'main ul',
     // An opened post (its own page, or a dialog over the feed or a profile, at the post's address): the one post article. Its comments sit

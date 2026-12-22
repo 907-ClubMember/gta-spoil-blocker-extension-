@@ -9,9 +9,10 @@ import { unwrap, isPublisherChannel, isOfficialStoreHost, OFFICIAL_SITES, TRAILE
 import { discordMessageOf, inRedditGiphy, isLibraryGif, libraryLabel, libraryUrls, placeholderFor } from './gifs';
 import { GTA as DISCORD_GAME, isGamePlace, readChatPlace } from './discord-context';
 import { mightMatch } from './changed-pacer';
-import { beyondNames, captionText, castCredit, firstNameRegexes, hasWords, itemText, maskNames, nameRegexes, REFERENCE_LIST, STORY_TALK, storyTalk, TITLE_TALK } from './article-words';
+import { actingEntry, boundedEntryText, beyondNames, captionText, castCredit, firstNameRegexes, hasWords, itemText, maskNames, nameRegexes, REFERENCE_LIST, earlierCastCredit, earlierStoryTalk, storyTalk, TITLE_TALK, mapFate, mapHint } from './article-words';
 import { PROSE, SENTENCE_ATTR, sentences, wrappersIn, wrapSentence } from './sentences';
-import { articleBody, besideHeading, mayChangeNotes, mayChangeSections, storyContents, storyNotes, storySections } from './story-article';
+import { articleBody, besideHeading, mayChangeNotes, mayChangeSections, storyContents, storyNotes, storySections, wholeTables } from './story-article';
+import { worldTitle } from './world-titles';
 import { ACCESSORIES, EMBED_AUTHOR, LINK_PREVIEW, SOURCE_HOST, embedSource, embedText, embedsIn, isOfficialEmbed, textHash } from './discord-embeds';
 import { adapterFor } from '../adapters';
 import { channelOf, playerState, playerStep, type PlayerState } from './live-player';
@@ -26,6 +27,19 @@ const textKey = (t: string): number => t.length * 0x100000000 + textHash(t);
 
 /** How much of a chat row's text tells one message from the next (a row reused for a new one). */
 const CHAT_ROW_KEY = 200;
+/**
+ * The parts of a chat row that change without it holding another message: its time, reactions, "edited" mark and poll counts (Discord). A change there
+ * never judges a covered row again (chatRowReused); a row the person showed is judged again.
+ */
+const CHAT_ROW_NOISE = 'time, [id^="message-reactions-"], [class^="reactions_"], [class*=" reactions_"], [class^="timestamp_"], [class*=" timestamp_"], [class^="edited_"], [class*=" edited_"], '
+  // A poll's vote counts and time left.
+  + '[class*="poll" i] [class*="vote" i], [class*="poll" i] [class*="timeLeft" i], [class*="poll" i] [class*="footer" i]';
+/** A message's own words and pictures in a chat row (Discord), which a shown row is told apart by (chatRowShownKey)... */
+const CHAT_ROW_OWN = '[id^="message-content-"], [id^="message-accessories-"]';
+/** ...and what is not its own there: the message it replies to, and its thread's summary. */
+const CHAT_ROW_OTHER = '[id^="message-reply-context-"], [class^="repliedMessage_"], [class*=" repliedMessage_"], [class*="threadMessageAccessory"], [class*="threadAccessory"]';
+/** What a shown chat row holds (chatRowShownKey): its words (a hash of them, but whole for a row with no parts of its own) and pictures. */
+interface ShownRowKey { whole: boolean; text: string; pics: string; labels?: string[]; names?: string }
 /**
  * Fast chat in a game place (a Discord channel whose server, channel, topic or category names the game, or a stream or video page about
  * the game): a line with one of these is covered out of caution even with no listed name. Elsewhere a chat line needs the name beside it.
@@ -45,6 +59,17 @@ export const READ_UNITS = ['checkJoined', 'checkSuggestion', 'checkBio', 'checkN
 
 
 const POST_SELECTOR = 'article, [role="article"], li';
+/** How many contents of one card judged again and covered again are remembered (rejudge): a site may swap a picture on hide and show. */
+const REJUDGED_KEEP = 3;
+/**
+ * A card judged again and covered again this many times within its window stays covered, whatever changes in it, until the window has
+ * passed (rejudge): a site that answers each cover with new content (a new picture each time) would otherwise keep it coming off and going
+ * back on. It is judged once more when the window ends. The window starts at REJUDGE_WINDOW_MS and doubles each time the same card fills
+ * it again, up to REJUDGE_WINDOW_MAX_MS.
+ */
+const REJUDGE_MAX = 5;
+const REJUDGE_WINDOW_MS = 2000;
+const REJUDGE_WINDOW_MAX_MS = 60_000;
 /** A post/card longer than this is probably a whole article page, so hide just the matching paragraph. */
 const MAX_POST_CHARS = 1500;
 /** The covers an official store page, result, card or post is let through for: the announced leads, not a name that hides alone or a spoiler word. */
@@ -115,6 +140,8 @@ const CONTROL_ENTRY = 'li, button, label, [role="tab"], [role="menuitem"]';
 const CONTROL_PIECE = 'a, li, button, label, [role="tab"], [role="menuitem"], h1, h2, h3, h4, h5, h6';
 /** Smallest units whose text is read as one piece, so a name split by bold or link markup is still caught. */
 const JOIN_SELECTOR = 'p, li, h1, h2, h3, h4, h5, h6, a, blockquote, td, dd, figcaption';
+/** How far up from a video's cover the decorative copy of its picture is looked for (layerPair): 7 on Instagram's reels. */
+const LAYER_DEPTH = 10;
 const BAR_ACTS = new WeakMap<Element, Record<string, (e: Event) => void>>();
 const GUARDED = new WeakSet<Window>();
 /**
@@ -132,6 +159,8 @@ export function guardBars(doc: Document): void {
   // Each press is kept by its pointer (or finger), so a second finger does not take the first one's place.
   const pressed = new Map<string, Element | null>();
   let swallowUntil = 0;
+  // The label the pointer last went down on (a `click` is no release of RELEASES: see below).
+  let down: Element | undefined;
   // The releases owed to presses stopped on a cover (see below), by kind and pointer.
   const eaten = new Set<string>();
   const idsOf = (e: Event): string[] => {
@@ -144,6 +173,15 @@ export function guardBars(doc: Document): void {
     let bar: Element | undefined;
     let acts: Record<string, (e: Event) => void> | undefined;
     for (const n of e.composedPath()) if ((acts = BAR_ACTS.get(n as Element))) { bar = n as Element; break; }
+    let layered = false;
+    if (!bar && doc.documentElement.hasAttribute(LAYERS_ATTR)) {
+      bar = barUnderLayer(doc, e);
+      layered = !!bar;
+      acts = bar && BAR_ACTS.get(bar);
+    }
+    if (e.type === 'pointerdown') down = bar;
+    // Under a layer the browser's click lands on the layer even when the press began away from the label: a drag onto a label is no press.
+    if (layered && e.type === 'click' && down !== bar) return;
     const press = PRESS_TO_RELEASE[e.type];
     const ids = idsOf(e);
     if (press) {
@@ -151,6 +189,8 @@ export function guardBars(doc: Document): void {
       if (e.type === 'pointerdown' || e.type === 'keydown') swallowUntil = 0;
       for (const id of ids) bar ? pressed.set(press + ':' + id, bar) : pressed.delete(press + ':' + id);
     }
+    // A cancelled touch (a swipe) on a label under a layer has no point to find the label by, and the label hears nothing: its hold ends here.
+    if ((e.type === 'pointercancel' || e.type === 'touchcancel') && doc.documentElement.hasAttribute(LAYERS_ATTR)) for (const id of ids) { const o = pressed.get('pointerup:' + id); if (o && o !== bar) BAR_ACTS.get(o)?.pointercancel?.(e); }
     if (e.type === 'pointercancel' || e.type === 'touchcancel') for (const id of ids) { for (const k of ['pointerup:', 'touchend:']) { pressed.delete(k + id); eaten.delete(k + id); } }
     const release = RELEASES.has(e.type);
     let mine = true;
@@ -162,6 +202,8 @@ export function guardBars(doc: Document): void {
       // The press was on a bar the page took away before the release: the release and the click that follows are ours too.
       gone = !e.type.startsWith('key') && owners.some((o) => !!o && !o.isConnected);
       for (const id of ids) pressed.delete(e.type + ':' + id);
+      // A label under a layer gets no pointerleave: a hold on it ends on a release anywhere.
+      if (doc.documentElement.hasAttribute(LAYERS_ATTR)) for (const o of owners) if (o && o !== bar && o.isConnected) BAR_ACTS.get(o)?.[e.type]?.(e);
     }
     if (gone) {
       // A hold that ends with its bar gone still ends the peek.
@@ -212,6 +254,31 @@ export function guardBars(doc: Document): void {
 }
 /** On the root when blurred covers take their own clicks (Adapter `swallowClicks`). */
 export const EAT_ATTR = 'data-gsb-eat';
+/** On the root where a site's click layer can lie over a label (Adapter `clickLayers`, `videoLayers`). */
+const LAYERS_ATTR = 'data-gsb-layers';
+/**
+ * Our label under such a layer, at the point of a press (a trusted press with the left button, the layer first in the stack above the label):
+ * only when the layer lies at least 85% inside what the label covers and that is at most 1.6 times the layer's area, never a menu or a
+ * dialog of the page's over it. A layer or unit with no area is refused. With a selector on the root, the unit must match it.
+ */
+function barUnderLayer(doc: Document, e: Event): Element | undefined {
+  const { clientX: x, clientY: y } = e as MouseEvent;
+  if (!e.isTrusted || x === undefined || (!x && !y) || typeof doc.elementsFromPoint !== 'function') return;
+  const at = doc.elementsFromPoint(x, y);
+  const bar = at.find((n) => BAR_ACTS.has(n));
+  const unit = bar?.nextElementSibling;
+  if (!unit || at[0] === bar || (e as MouseEvent).button > 0) return;
+  // A selector on the root: only those pictures (Reddit's thumbnails). Elsewhere a site's own control could pass for a layer.
+  const only = doc.documentElement.getAttribute(LAYERS_ATTR);
+  if (only && !unit.closest(only)) return;
+  const top = at[0]!.getBoundingClientRect();
+  const u = unit.getBoundingClientRect();
+  const shared = Math.max(0, Math.min(top.right, u.right) - Math.max(top.left, u.left)) * Math.max(0, Math.min(top.bottom, u.bottom) - Math.max(top.top, u.top));
+  // The layer is mostly inside what the label covers. That one may be drawn a little larger than the layer (a blurred copy of the picture,
+  // scaled up behind it), never much: then it is a bigger thing under a menu or a panel of the page's.
+  if (!u.width || !u.height || !top.width || !top.height || shared < 0.85 * top.width * top.height) return;
+  return u.width * u.height <= 1.6 * top.width * top.height ? bar : undefined;
+}
 /** On the link of a post thumbnail we covered (Adapter `thumbs`): a press on the cover there goes no further. Only a press on a cover is ever stopped, so a left-over mark does nothing. */
 export const THUMB_LINK_ATTR = 'data-gsb-thumb';
 /** On the page's root while the pointer is on a covered card: the site's hover player (PlayerLayers.preview) is hidden. */
@@ -310,13 +377,22 @@ const BLUR_CSS: Record<BlurStrength, string> = {
 
 /** A held label shows its element and what is in it, except a reply inside it that is hidden on its own. */
 const PEEK = '[data-gsb-peek]'.repeat(4);
+/**
+ * Added to every rule that puts the blur on or takes it off (known issue #13): it counts as three ids, so a page or user style rule with
+ * an id or a few classes and !important (`#card{filter:none!important}`) no longer lifts a cover; one needs four ids to win. Each rule
+ * that lifts a cover (peek, the top-layer bar) carries it too, and so still outranks the cover rule it lifts (peek ties it and wins by
+ * coming later). Three different ids: no element has all three, so `:not` never drops an element (one repeated id would drop an element
+ * carrying it).
+ */
+const BOOST = ':not(#gsb-a#gsb-b#gsb-c)';
 const peeked = (el: Element): boolean => {
   const p = el.closest('[data-gsb-peek]');
   const c = el.closest('[data-gsb]');
   return !!p && !(c && c !== p && p.contains(c));
 };
 
-/** The page's stylesheet for covers. Several equal attributes in the peek rule outrank every cover rule above it. */
+/** The page's stylesheet for covers. The peek rule (four equal attributes and BOOST) is as strong as the blur cover rule (which counts as its
+ *  strongest selector, inside :is) and comes after it, so it wins. */
 /**
  * Picture layers a site lays over its player as siblings of the video (YouTube's poster when autoplay is off, its end-screen
  * tiles): a cover on the video alone left them in plain view under its label. They are covered whenever the player's video is
@@ -337,7 +413,7 @@ const layersCss = (pl: PlayerLayers | undefined, blur: BlurStrength): string => 
   if (!pl) return '';
   const rule = (m: HideMode, css: string) => {
     const on = `:is([data-gsb="${m}"]:not([data-gsb-peek]),[data-gsb-hold="${m}"])`;
-    return `:is(${pl.player}):is(:has(video${on}),:has(${on} video)) :is(${pl.layers}){${css}}`;
+    return `:is(${pl.player}):is(:has(video${on}),:has(${on} video)) :is(${pl.layers})${m === 'blur' ? BOOST : ''}{${css}}`;
   };
   return `${rule('blur', `${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;pointer-events:none!important`)}
 ${rule('collapse', 'display:none!important')}
@@ -349,7 +425,7 @@ ${pl.preview ? `${pl.preview.split(',').map((p) => `html[${HOVER_ATTR}] ${p.trim
 export const cssFor = (blur: BlurStrength = 'medium', layers?: PlayerLayers): string => `
 /* A covered nameplate (an inline author link, see checkNameplate) is collapsed: its short label stands in the line where the name was. */
 .gsb-bar[data-gsb-name]{display:inline-block!important;margin:0 2px!important;max-width:14em;vertical-align:baseline}
-${COVERS('blur')}{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
+:is(${COVERS('blur')})${BOOST}{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
 /* Nothing inside a blurred cover takes a click (a player's own buttons set pointer-events:auto); the label is a sibling. No pointer also
    means no hover tooltip (a title with the name): the same under a comment covered own-content-only, its wrappers' children, and a covered main post. */
 [data-gsb="blur"]:not([data-gsb-own],[data-gsb-keep]) *,[data-gsb="blur"][data-gsb-own]>:not([data-gsb-in],.gsb-bar) *,[data-gsb-in="blur"]>:not([data-gsb-in],.gsb-bar) *,[data-gsb-under="blur"] *,[data-gsb-hold="blur"] *,[data-gsb="blur"][data-gsb-keep]>:not([data-gsb-kept],[data-gsb-via]) *,[data-gsb="blur"][data-gsb-keep] [data-gsb-via]>:not([data-gsb-kept],[data-gsb-via]) *{pointer-events:none!important}
@@ -372,7 +448,7 @@ ${COVERS('collapse')},${COVERS('remove')}{display:none!important}
 .gsb-bar[data-gsb-line]{margin:2px 0;padding:2px 8px;font-size:11px;font-weight:500;opacity:.8}
 .gsb-bar[data-gsb-icon]{width:20px;height:20px;min-width:0;margin:2px 0;padding:0;border-radius:50%;font-size:0;opacity:1;overflow:visible;
  background:#23262a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z'/%3E%3Ccircle cx='12' cy='12' r='3'/%3E%3Cpath d='M4 4l16 16'/%3E%3C/svg%3E") center/14px no-repeat}
-${PEEK},${PEEK} :not(${PEEK} [data-gsb],${PEEK} [data-gsb] *){filter:none!important;clip-path:none!important;pointer-events:auto!important${blur === 'solid' ? ';box-shadow:none!important' : ''}}
+${PEEK}${BOOST},${PEEK} :not(${PEEK} [data-gsb],${PEEK} [data-gsb] *)${BOOST}{filter:none!important;clip-path:none!important;pointer-events:auto!important${blur === 'solid' ? ';box-shadow:none!important' : ''}}
 ${layersCss(layers, blur)}
 /* An open top-layer element inside a cover (syncTop): no ancestor's filter or display reaches the top layer. Blurred, it gets a cover of
    its own. Collapsed or removed, the cover holding a modal one is drawn as a box of no size, so the modal (which blocks the page) can
@@ -381,13 +457,13 @@ ${layersCss(layers, blur)}
    into it, which no mark can reach. Blurred, what it holds is still drawn under its blur (hidden from readers by syncReaders). */
 [${TOP_ATTR}]{visibility:hidden!important}
 [${TOP_ATTR}="blur"]>*{visibility:visible!important}
-[${TOP_ATTR}="blur"]{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
+[${TOP_ATTR}="blur"]${BOOST}{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
 ${`[${TOP_HOLD}="collapse"]`.repeat(4)},${`[${TOP_HOLD}="remove"]`.repeat(4)}{display:block!important;position:fixed!important;left:0!important;top:0!important;width:0!important;height:0!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;overflow:hidden!important;visibility:hidden!important;contain:strict!important}
 :is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"]){min-width:16em!important;min-height:3em!important}
 :is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"])>:not(.gsb-top){display:none!important}
 /* A bar of a cover inside it (its own words covered on their own) is blurred with it: one bar shows, the top-layer one. */
 [${TOP_ATTR}] .gsb-bar:not(.gsb-top){visibility:hidden!important}
-${'.gsb-bar.gsb-top'.repeat(3)}{position:fixed!important;margin:0!important;pointer-events:auto!important;filter:none!important;visibility:visible!important}
+${'.gsb-bar.gsb-top'.repeat(3)}${BOOST}{position:fixed!important;margin:0!important;pointer-events:auto!important;filter:none!important;visibility:visible!important}
 .gsb-bar.gsb-top:not(:popover-open){display:none!important}
 .gsb-bar[data-gsb-behind]{visibility:hidden!important}`;
 export const CSS = cssFor('medium');
@@ -1070,6 +1146,13 @@ export interface ScanOptions {
   shownThreads?: Set<string>;
   /** Site adapter selector for one post/card (see src/adapters). */
   containers?: string;
+  /** A fan map of the game (Adapter.entries): always about the game, also when our plain title stands in for an entry page's own. */
+  gameMap?: boolean;
+  /** See Adapter.contextBlocks, contextPath and strictBlocks. */
+  contextBlocks?: string;
+  contextPath?: RegExp;
+  strictBlocks?: string;
+  threadStrictBlocks?: string;
   /** Site adapter selector for parts of a page that are not its subject: their pictures are judged on their own words. */
   apart?: string;
   /** Trailers are let through (Settings.allowTrailers): an official source's own trailer media are not covered for the game. */
@@ -1147,6 +1230,10 @@ export interface ScanOptions {
   mainBlock?: string;
   /** Blurred covers take their own clicks, so none reaches the site's handler under them (Instagram's double-click like). */
   swallowClicks?: boolean;
+  /** See Adapter.videoLayers. */
+  videoLayers?: boolean;
+  /** See Adapter.clickLayers. */
+  clickLayers?: string;
   /** Spoiler accounts (src/accounts.ts keys): a post holding a link to one is hidden whole, whatever it says. */
   accounts?: ReadonlySet<string>;
   /** Site adapter rule for the page's own post (a watch page): see src/adapters `ownPage`. */
@@ -1597,6 +1684,16 @@ export class Scanner {
   /** Goes up each time the page context changes: a block or post judged under the old one is read again, even if unchanged. */
   private contextGen = 0;
   private bodyAbout = false;
+  /** The thread or guide address a block named the game on (kept for that address: blocks scroll or page away). */
+  private blockHit = '';
+  /** Blocks already read for the game's name, with the length they had. */
+  private readonly blockRead = new WeakMap<Element, number>();
+  private blockCheckedAt = 0;
+  private blockCheckedFor = '';
+  private blockCount = 0;
+  private blockLater: ReturnType<typeof setTimeout> | undefined;
+  /** Guide parts already judged, with the length of their words and the context they were judged in. */
+  private readonly strictRead = new WeakMap<Element, { length: number; gen: number; about: boolean }>();
   private bodyCheckedAt = 0;
   private bodyKey = '';
   private bodyMain: Element | null = null;
@@ -1659,6 +1756,9 @@ export class Scanner {
     this.baseCards = opts.containers;
     if (opts.swallowClicks) doc.documentElement.setAttribute(EAT_ATTR, '');
     else doc.documentElement.removeAttribute(EAT_ATTR);
+    if (opts.videoLayers) doc.documentElement.setAttribute(LAYERS_ATTR, '');
+    else if (opts.clickLayers) doc.documentElement.setAttribute(LAYERS_ATTR, opts.clickLayers);
+    else doc.documentElement.removeAttribute(LAYERS_ATTR);
     // This scan makes the bars of open top-layer elements inside its covers (syncTop).
     topMaker = this;
   }
@@ -1779,7 +1879,7 @@ export class Scanner {
     // A feed that mixes everything (a site's home page) is never about the game as a whole: each post decides.
     const feed = !!this.opts.feeds?.test(path);
     if (this.opts.embeds) this.refreshChatPlace();
-    this.setContext({ own: !feed && (this.matcher.marksPage(self) || this.articleAbout()) });
+    this.setContext({ own: !feed && (!!this.opts.gameMap || this.matcher.marksPage(self) || this.articleAbout() || this.blocksAbout()) });
     // Still not about the game one pass later: now the page covers come off (a quick turn back never shows them).
     if (pending && this.offPending) {
       this.offPending = false;
@@ -1926,7 +2026,7 @@ export class Scanner {
         // stands by its own words (a name next to the picture, a post that names the game) is covered again by the read below.
         const why = el.getAttribute('data-gsb-why');
         if (why !== 'page' && why !== 'near-game' && why !== 'media') continue;
-        if (this.revealed.has(el)) continue;
+        if (this.revealed.has(el) || this.mapCovered.has(el)) continue;
         this.uncoverEl(el, bar);
         off = true;
       }
@@ -2053,6 +2153,93 @@ export class Scanner {
     return this.bodyAbout;
   }
 
+  /** A thread or guide where one block names the game (Adapter.contextBlocks). */
+  private blocksAbout(): boolean {
+    const { contextBlocks, contextPath } = this.opts;
+    // The path only: the pages of one thread (?ctp=2) are one thread.
+    const path = this.doc.location?.pathname ?? '';
+    if (!contextBlocks || !contextPath?.test(path)) return false;
+    // One guide of many under one path is told apart by its id.
+    const at = path + (new URLSearchParams(this.doc.location?.search ?? '').get('id') ?? '');
+    if (this.blockHit === at) return true;
+    // Not read again within a moment unless blocks have come or gone (a long thread is looked at on every pass).
+    const blocks = this.doc.querySelectorAll(contextBlocks);
+    const now = Date.now();
+    if (this.blockCheckedFor === at && this.blockCount === blocks.length && now - this.blockCheckedAt < 800) {
+      // Text filled in or swapped without a new block: one more look a moment later.
+      if (!this.blockLater) this.blockLater = setTimeout(() => { this.blockLater = undefined; this.refreshPageContext(); }, 850);
+      return false;
+    }
+    this.blockCheckedAt = now;
+    this.blockCheckedFor = at;
+    this.blockCount = blocks.length;
+    for (const el of blocks) {
+      const length = (el.textContent ?? '').length;
+      if (this.blockRead.get(el) === length) continue;
+      this.blockRead.set(el, length);
+      if (!this.matcher.namesGame(this.plainText(el))) continue;
+      this.blockHit = at;
+      return true;
+    }
+    return false;
+  }
+
+  /** A part's words without our own bars and without the site's people's names (Adapter.names): a name is never read as a mention. */
+  private plainText(el: Element): string {
+    const read = el.cloneNode(true) as Element;
+    const names = this.opts.names;
+    for (const x of read.querySelectorAll(names ? `.gsb-bar, ${names}` : '.gsb-bar')) x.remove();
+    return read.textContent ?? '';
+  }
+
+  /** Guide parts (Adapter.strictBlocks) on a page about the game, or naming it: judged as a story article's parts are. */
+  private coverStrict(root: Node): void {
+    const { strictBlocks, threadStrictBlocks } = this.opts;
+    const inThread = !!threadStrictBlocks && (this.doc.location?.pathname ?? '').includes('/discussions/');
+    const sel = inThread ? (strictBlocks ? `${strictBlocks}, ${threadStrictBlocks}` : threadStrictBlocks) : strictBlocks;
+    if (!sel) return;
+    const at = root.nodeType === 1 ? (root as Element) : root.parentElement;
+    if (!at) return;
+    const own = at.closest(sel);
+    for (const el of own ? [own] : at.querySelectorAll(sel)) {
+      if (this.hidden.has(el) || this.revealed.has(el)) continue;
+      // A note or caption inside a part already covered (or shown by the person) is not covered a second time.
+      if (el.parentElement?.closest('[data-gsb], [data-gsb-revealed]')) continue;
+      // Read again only when its words or the page's context changed.
+      const seen = this.strictRead.get(el);
+      const length = (el.textContent ?? '').length;
+      if (seen && seen.length === length && seen.gen === this.contextGen && seen.about === this.pageContext) continue;
+      this.strictRead.set(el, { length, gen: this.contextGen, about: this.pageContext });
+      const text = this.plainText(el);
+      // In a list (no page context) a tile that itself names the game is still judged strictly.
+      if (this.pageContext || this.matcher.namesGame(text)) this.coverEntry(el, false, text);
+    }
+  }
+
+  /** An entry of a fan map (content/site-entries.ts): covered for its category, or when its words read as story. */
+  coverEntry(el: Element, byKind: boolean, words?: string, ofMap = false): void {
+    // "Cover pictures only, never words": an entry is words.
+    if (this.pics.thumbsOnly || this.revealed.has(el) || (this.hidden.has(el) && !ofMap)) return;
+    const text = words ?? el.textContent ?? '';
+    const story: MatchResult = { categories: ['story'], custom: false };
+    const res: MatchResult | null = byKind ? story : this.articleJudge(text, false) ?? (mapFate(text) || mapHint(text) ? story : null);
+    // Already covered (by the page's own pass, a heading for one): the fan map's judgment still holds it (see below).
+    if (this.hidden.has(el)) {
+      if (res) this.mapCovered.add(el);
+      return;
+    }
+    this.mapCovered.delete(el);
+    if (res) {
+      this.hide(el, res, 'page');
+      // A fan map's entry stands by its own judgment (its category or its words), not by the page being about the game: its cover stays when
+      // the page check turns to "not about the game" (a retitled entry page, a node added to the head). Steam's strict parts (ofMap off) come off.
+      if (ofMap) this.mapCovered.add(el);
+    }
+  }
+
+  /** Entries a fan map's own judgment covered (see coverEntry). */
+  private readonly mapCovered = new WeakSet<Element>();
+
   scan(root: Node): void {
     if (this.unfinished.size) this.finishCovers(root);
     if (this.opts.playerLayers?.preview && !this.hoverOn) {
@@ -2061,6 +2248,7 @@ export class Scanner {
     }
     this.syncCards();
     this.coverStorySections(root);
+    this.coverStrict(root);
     this.scanRoot(root);
     // A main post that holds its comments became one only now (its first comment arrived), outside what was read: read it whole too.
     const fresh = this.freshToRead;
@@ -2103,7 +2291,7 @@ export class Scanner {
 
   /** An article about the game that is read on its own terms (sentence covers, items, captions): not for a person who asked for more. */
   private get relaxed(): boolean {
-    return !!this.article && this.opts.articleRelax !== false && this.pics.mediaNearGame !== 'page';
+    return !!this.article && !this.addOnly && this.opts.articleRelax !== false && this.pics.mediaNearGame !== 'page';
   }
 
   /** The text of an article about the game, while this page is one. */
@@ -2138,6 +2326,10 @@ export class Scanner {
     }
     // One sentence that is the whole block: the block's own cover says it better than a wrapper.
     if (all.length === 1) return false;
+    // Only words added since 0.1.27 flag a sentence, and before them the block had a reason of its own: it stays covered whole. The words may
+    // add covers, never take one off the sentences beside them. Whatever asked: the block read as one text (checkJoined) has no turn after a
+    // sentence is wrapped. Read to its end, without our own labels: "story spoiler" on a covered sentence is no reason.
+    if (!flagged.some(({ s }) => this.articleJudge(s.text, true, true)) && this.articleJudge(this.joinedText(block, Infinity), true, true)) return false;
     // Last first: wrapping splits text nodes, never the offsets before them.
     for (const { s, res } of flagged.reverse()) {
       const wraps = wrappersIn(block, s);
@@ -2155,9 +2347,9 @@ export class Scanner {
 
   /**
    * A stretch of an article about the game: a listed name (read as on a page about the game), a story word, or story talk (article-words.ts).
-   * News of trailers and leaks alone is not a reason.
+   * News of trailers and leaks alone is not a reason. With `earlier`, only the story words 0.1.27 had are asked.
    */
-  private articleJudge(whole: string, mayMask = true): MatchResult | null {
+  private articleJudge(whole: string, mayMask = true, earlier = false): MatchResult | null {
     // A word of the person's own is never made readable by a name inside it.
     const raw = this.matcher.decide(this.matcher.inspect(whole), true, true);
     if (raw?.custom) return raw;
@@ -2166,7 +2358,7 @@ export class Scanner {
     const text = !mayMask ? whole : maskNames(whole, (this.readable ??= [...nameRegexes(this.opts.readableNames?.full ?? []), ...firstNameRegexes(this.opts.readableNames?.first ?? [])]));
     const found = this.matcher.inspect(text);
     const spoils = [...found.spoil].some((c) => c !== 'leaks' && c !== 'trailers');
-    return this.matcher.decide(found, true, true) ?? (this.matcher.coversStory && (spoils || storyTalk(text) || castCredit(text)) ? { categories: ['story'], custom: false } : null);
+    return this.matcher.decide(found, true, true) ?? (this.matcher.coversStory && (spoils || (earlier ? earlierStoryTalk(text) || earlierCastCredit(text) : storyTalk(text) || castCredit(text))) ? { categories: ['story'], custom: false } : null);
   }
 
   /**
@@ -2209,6 +2401,12 @@ export class Scanner {
   /** Story talk with no listed name never reaches the ordinary rules: asked for each text of the article. */
   private articleTalk(parent: Element, text: string): void {
     if (!this.article?.contains(parent) || !this.matcher.coversStory) return;
+    const entry = parent.closest('li, dd, td, th');
+    const entryText = entry && this.article.contains(entry) ? boundedEntryText(entry) : null;
+    if (entry && entryText !== null && actingEntry(entryText)) {
+      this.hide(this.containerFor(entry), { categories: ['story'], custom: false }, 'page', entry);
+      return;
+    }
     const item = TITLE_TALK.test(text) ? parent.closest('li') : null;
     if (!storyTalk(text) && !castCredit(text) && !(item && this.titleTalk(item))) return;
     this.hide(this.containerFor(parent), { categories: ['story'], custom: false }, 'page', parent);
@@ -2228,14 +2426,20 @@ export class Scanner {
       return;
     }
     // Nearly free on every other page: the article's own box is asked for by its id.
-    const body = this.pics.thumbsOnly || !this.doc.getElementById('mw-content-text') ? null : articleBody(this.doc, (title) => this.titleIsGame(title));
+    let world = false;
+    const body = this.pics.thumbsOnly || !this.doc.getElementById('mw-content-text') ? null : articleBody(this.doc, (title) => this.titleIsGame(title) || (world = worldTitle(title, this.doc.location?.hostname ?? '')));
     const known = body === this.article;
     this.article = body;
+    // An article known only by its title's hash (world-titles.ts) gains covers and loses none: the ordinary rules stay as they are.
+    this.addOnly = !!body && world;
     this.sections = null;
     if (!body) return;
     this.sectionsTitle = this.title();
     // With story covering off there are no sections to find, but the article is judged once all the same.
-    this.sections = this.matcher.coversStory ? storySections(body) : [];
+    // On a world article the fact box is about its subject (who it is, who plays it, what it is tied to): covered whole with the track listings.
+    this.sections = this.matcher.coversStory
+      ? [...storySections(body, this.addOnly ? (t) => this.matcher.namesGame(t) : undefined), ...wholeTables(body, this.addOnly)]
+      : [];
     if (this.matcher.coversStory) this.coverStory(body, this.sections, root, known);
   }
 
@@ -2254,6 +2458,7 @@ export class Scanner {
     }
   }
 
+  private addOnly = false;
   private lastTitle: { title: string; game: boolean } | null = null;
   private titleIsGame(title: string): boolean {
     if (this.lastTitle?.title !== title) this.lastTitle = { title, game: this.matcher.namesGame(title) };
@@ -3540,12 +3745,12 @@ export class Scanner {
   }
 
   /** `textContent`, leaving out what sits in a switched-off part. Pieces are joined with no space, as textContent does. */
-  private joinedText(el: Element): string {
+  private joinedText(el: Element, cap = MAX_POST_CHARS): string {
     // Our own labels are not the page's words: "Hidden: picture next to GTA 6" must not make the block it sits in name the game.
     if (!this.opts.offParts && !this.opts.names && !this.opts.people && !el.querySelector('.gsb-bar')) return el.textContent ?? '';
     let out = '';
     const walker = this.doc.createTreeWalker(el, 4 /* SHOW_TEXT */);
-    for (let n = walker.nextNode(); n && out.length <= MAX_POST_CHARS; n = walker.nextNode()) {
+    for (let n = walker.nextNode(); n && out.length <= cap; n = walker.nextNode()) {
       const p = n.parentElement;
       if (!p?.classList.contains('gsb-bar') && !this.isOff(p)) out += n.nodeValue ?? '';
     }
@@ -3594,7 +3799,7 @@ export class Scanner {
    * the text and its split form, see mightMatch), or a text rule (TEXT_RULES). Changed text is held only when it cannot (content.ts).
    */
   couldCover(text: string): boolean {
-    return mightMatch(text, (t) => this.matcher.inspect(t), (t) => this.matcher.splitLower(unglue(t).replace(/_/g, ' '))) || TEXT_RULES.some((r) => r.test(text)) || (!!this.article && (STORY_TALK.test(text) || TITLE_TALK.test(text) || castCredit(text)));
+    return mightMatch(text, (t) => this.matcher.inspect(t), (t) => this.matcher.splitLower(unglue(t).replace(/_/g, ' '))) || TEXT_RULES.some((r) => r.test(text)) || (!!this.article && (storyTalk(text) || TITLE_TALK.test(text) || castCredit(text)));
   }
 
   /**
@@ -3867,6 +4072,8 @@ export class Scanner {
   /** The cover and those whose bars are not shown for being at its spot, still covered: one click (or hold) is for all of them. */
   private groupOf(el: Element): Element[] {
     const group = new Set([el, ...(this.stacked.get(el) ?? []).filter((g) => this.hidden.has(g))]);
+    const other = this.layerPair(el);
+    if (other) group.add(other);
     // The parts of a dialog still covered (not one the person showed, whose later covers are their own).
     const mine = this.dialogOf.get(el);
     if (mine && [...this.dialogSrc].some(([d, src]) => src.set === mine && this.covered(d))) for (const g of mine) if (this.hidden.has(g)) group.add(g);
@@ -3881,6 +4088,31 @@ export class Scanner {
     const v = this.opts.hideMode === 'blur' ? this.viewerOf(el) : null;
     if (v && this.covered(v)) for (const g of this.hidden.keys()) if (v.contains(g) && g !== v && !this.ownComment(g)) group.add(g);
     return [...group];
+  }
+
+  /**
+   * Adapter `videoLayers`: the other cover of a video and the decorative copy of its picture behind it. The copy is a picture that is a
+   * direct child of the box holding that one video, and at least as large as the video's cover.
+   */
+  private layerPair(el: Element): Element | null {
+    if (!this.opts.videoLayers) return null;
+    const holds = (img: Element, video: Element) => {
+      const a = img.getBoundingClientRect();
+      const b = video.getBoundingClientRect();
+      return b.width > 0 && a.width >= b.width && a.height >= b.height && a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    };
+    if (el.localName === 'img') {
+      const videos = el.parentElement?.querySelectorAll('video');
+      if (videos?.length !== 1) return null;
+      for (let n: Element | null = videos[0]!; n && n !== el.parentElement; n = n.parentElement) if (this.hidden.has(n)) return holds(el, n) ? n : null;
+      return null;
+    }
+    if (!el.querySelector('video') && el.localName !== 'video') return null;
+    for (let n = el.parentElement, i = 0; n && i < LAYER_DEPTH; n = n.parentElement, i++) {
+      if (n.querySelectorAll('video').length !== 1) return null;
+      for (const c of n.children) if (c.localName === 'img' && this.hidden.has(c) && holds(c, el)) return c;
+    }
+    return null;
   }
 
   /** 0.1.8: a cover in a comment inside the main post of ownMain: its own unit, never shown with the post (groupOf, groupKey, samePost). */
@@ -3967,6 +4199,14 @@ export class Scanner {
       }
       for (const x of parts) if (x !== lead) leaderOf.set(x.el, lead.el);
       this.viewerLeads.add(lead.el);
+    }
+    // A video and the copy of its picture behind it (layerPair): the picture's label, above the video, is the one shown.
+    if (this.opts.videoLayers && !many) {
+      const at = new Set(shown.map((x) => x.el));
+      for (const x of shown) {
+        const video = x.el.localName === 'img' ? this.layerPair(x.el) : null;
+        if (video && at.has(video) && leaderOf.get(x.el) !== video) leaderOf.set(video, x.el);
+      }
     }
     const root = (el: Element): Element => { let r = el; for (let n = 0; leaderOf.has(r) && n < 50; n++) r = leaderOf.get(r)!; return r; };
     for (let i = 0; i < shown.length && !many; i++) {
@@ -4188,6 +4428,7 @@ export class Scanner {
   }
 
   private uncoverEl(el: Element, bar = this.hidden.get(el)): void {
+    this.mapCovered.delete(el);
     // A nameplate cover taken off (absorbed by a wider cover, released, shown): the next read judges it afresh.
     if (el.hasAttribute('data-gsb-name')) {
       el.removeAttribute('data-gsb-name');
@@ -5687,6 +5928,30 @@ export class Scanner {
     const found = this.matcher.inspect(this.ownText(card, cards));
     const res = found.strong.size ? this.matcher.decide(found, this.pageContext, this.pageContext) : null;
     if (res && JSON.stringify(this.hideKeys.get(cover)) === JSON.stringify(keysFor('alone', res.groups))) return;
+    // Judged again on this very content lately, and covered again by it: what changed since is ours (the cover, its bar, its marks) or a
+    // site's answer to them (a picture swapped on hide and show). Read again, it would come off and go back on without end (the tab froze:
+    // a card named only where this read does not look, as in a picture's description).
+    const sig = this.cardSig(card);
+    const seen = this.rejudged.get(card);
+    if (seen?.includes(sig)) return;
+    const now = Date.now();
+    const runs = this.rejudgeRuns.get(card);
+    const inWindow = !!runs && now - runs.t < runs.win;
+    // Capped (REJUDGE_MAX): it stays covered for now, and is judged once more when the window ends, so a card the site reused meanwhile
+    // and then left alone is not kept covered for its old content.
+    if (inWindow && runs!.n >= REJUDGE_MAX) {
+      if (!runs!.later) {
+        runs!.later = true;
+        const gen = this.rejudgeGen;
+        setTimeout(() => {
+          runs!.later = false;
+          if (gen !== this.rejudgeGen || !card.isConnected) return;
+          const c = card.matches('[data-gsb]') ? card : card.querySelector('[data-gsb]') ?? card.closest('[data-gsb]');
+          if (c?.firstChild) this.rejudge(c.firstChild);
+        }, runs!.t + runs!.win - now);
+      }
+      return;
+    }
     this.unhide(cover);
     // Read again whatever the joined-text cache says: the card reads the same as before, which is why it would be skipped, and
     // its cover has just been taken off (without this, a wordless piece added to a hidden chat line left it open).
@@ -5697,6 +5962,43 @@ export class Scanner {
     } finally {
       this.forceJoin = before;
     }
+    // Covered again (the card, a part of it or a block around it): its content is remembered, with the last few. Not covered: none is.
+    if (card.closest('[data-gsb]') || card.querySelector('[data-gsb]')) {
+      this.rejudged.set(card, [sig, ...(seen ?? [])].slice(0, REJUDGED_KEEP));
+      if (inWindow) runs!.n++;
+      // A new window: twice the last one when that one filled up and has just ended.
+      else this.rejudgeRuns.set(card, { t: now, n: 1, win: runs && runs.n >= REJUDGE_MAX && now - runs.t < runs.win * 2 ? Math.min(runs.win * 2, REJUDGE_WINDOW_MAX_MS) : REJUDGE_WINDOW_MS, later: false });
+    } else {
+      this.rejudged.delete(card);
+      this.rejudgeRuns.delete(card);
+    }
+  }
+
+  /** Cards judged again (rejudge) and covered again: their content then (cardSig), the latest first. */
+  private rejudged = new WeakMap<Element, string[]>();
+  /** Cards judged again and covered again: when the first of these in the current window was, and how many there were (REJUDGE_MAX). */
+  private rejudgeRuns = new WeakMap<Element, { t: number; n: number; win: number; later: boolean }>();
+  /** Counts restarts: a rejudge waiting for its window (REJUDGE_MAX) from before one does nothing. */
+  private rejudgeGen = 0;
+
+  /**
+   * A card's content as the page made it: its words, and the description, title, label, addresses and background picture of each part, and
+   * the text of its embeds. Nothing of ours counts: our bars and labels are left out, and a cover only adds attributes not read here.
+   */
+  private cardSig(card: Element): string {
+    const out: string[] = [];
+    const ours = (e: Element) => e.localName === 'style' || [...e.classList].some((c) => c.startsWith('gsb-'));
+    const walk = this.doc.createTreeWalker(card, 5 /* elements and text */, { acceptNode: (n) => (n.nodeType === 1 && ours(n as Element) ? 2 : 1) });
+    for (let n: Node | null = walk.currentNode; n; n = walk.nextNode()) {
+      if (n.nodeType === 3) { out.push(n.nodeValue ?? ''); continue; }
+      const e = n as Element;
+      for (const a of ['alt', 'title', 'aria-label', 'src', 'poster', 'href']) { const v = e.getAttribute(a); if (v) out.push(`\u0001${a}=${v}`); }
+      // The page's background pictures, from its style attribute: the other inline styles may be ours (a filter put back, a position).
+      const bg = e.getAttribute('style')?.match(/background[^;]*/gi);
+      if (bg) out.push(`\u0001bg=${bg.join(';')}`);
+    }
+    for (const emb of embedsIn(card)) out.push(`\u0001embed=${embedText(emb)}`);
+    return out.join('\u0002');
   }
 
   /** New content inside a hidden thread: if it is, or brings, a reply, uncover that reply so it is judged alone. */
@@ -6251,11 +6553,108 @@ export class Scanner {
 
   /** `at` is where the match itself sits, when the hide comes from a match and not from judging the post. */
   /** A fast chat's row and the start of the text it held when covered or shown (see chatRowReused). */
-  private chatRowText = new WeakMap<Element, string>();
+  private chatRowText = new WeakMap<Element, { text: string; start: string; shown?: ShownRowKey }>();
 
-  private noteChatRow(el: Element): void {
+  /** Any listed name, or the game, in a text (a shown chat line's added words: chatRowReused). */
+  private namesAny(text: string): boolean {
+    const f = this.matcher.inspect(text);
+    return f.strong.size > 0 || f.weak.size > 0 || f.context;
+  }
+
+  /** Notes what a chat row holds when it is covered, or (`shown`) shown. */
+  private noteChatRow(el: Element, shown = false): void {
     const row = this.opts.chatLines ? el.closest(this.opts.chatLines) : null;
-    if (row) this.chatRowText.set(row, this.textOf(row, CHAT_ROW_KEY).trim());
+    if (!row) return;
+    // A later cover of another part of a row still shown keeps what its shown message was.
+    const kept = !shown && (row.hasAttribute('data-gsb-revealed') || row.querySelector('[data-gsb-revealed]')) ? this.chatRowText.get(row)?.shown : undefined;
+    const key = shown ? this.chatRowShownKey(row) : kept;
+    // The names a shown line holds, read once now: each change to it then needs one read, not two (sameShownLine).
+    if (shown && key?.whole) key.names = this.namesIn(key.text);
+    this.chatRowText.set(row, { text: this.chatRowKey(row), start: this.textOf(row, CHAT_ROW_KEY).trim(), shown: key });
+  }
+
+  /**
+   * The words of a chat row (their start) between its marks: not its time, reactions or "edited" (CHAT_ROW_NOISE), nor ours. `sep` ''
+   * joins its pieces as the joined reader does (checkJoined), so a name split over tags ('Zorb<b>lax</b>') is one word.
+   */
+  private chatRowWords(roots: Element[], cap: number, skipAlso?: string, sep = ' '): string {
+    const parts: string[] = [];
+    let n = 0;
+    const skip = (e: Element) => e.localName === 'style' || e.localName === 'script' || e.matches(CHAT_ROW_NOISE) || (!!skipAlso && e.matches(skipAlso)) || [...e.classList].some((c) => c.startsWith('gsb-'));
+    for (const root of roots) {
+      const walk = this.doc.createTreeWalker(root, 5 /* elements and text */, { acceptNode: (x) => (x.nodeType === 1 && skip(x as Element) ? 2 : 1) });
+      for (let x = walk.nextNode(); x && n < cap; x = walk.nextNode()) {
+        if (x.nodeType !== 3) continue;
+        parts.push(x.nodeValue ?? '');
+        n += x.nodeValue?.length ?? 0;
+      }
+    }
+    return parts.join(sep).replace(/\s+/g, ' ').trim().slice(0, cap);
+  }
+
+  /** What tells one message in a covered chat row from the next: the start of its words. */
+  private chatRowKey(row: Element): string {
+    return this.chatRowWords([row], CHAT_ROW_KEY);
+  }
+
+  /**
+   * What tells one message in a row the person showed from the next: all of its own words and pictures (CHAT_ROW_OWN, not the message it
+   * replies to, nor its thread's summary; the whole row where it has no such parts, `whole`, then without pictures: a live chat's author
+   * photo, badges and emotes load late). A picture is its address without query or fragment (a resized copy is the same picture), from
+   * src, srcset, poster, a video's sources and a background picture, and its description and label (a sticker may have no address).
+   */
+  private chatRowShownKey(row: Element): ShownRowKey {
+    let own = [...row.querySelectorAll(CHAT_ROW_OWN)].filter((e) => !e.closest(CHAT_ROW_OTHER) && !e.parentElement?.closest(CHAT_ROW_OWN));
+    const whole = !own.length;
+    if (whole) own = [row];
+    const text = this.chatRowWords(own, Infinity, CHAT_ROW_OTHER, whole ? '' : ' ');
+    const pics = new Set<string>();
+    const add = (u: string) => {
+      u = u.trim();
+      if (!u) return;
+      if (u.startsWith('data:')) { pics.add(u.split('#')[0]!); return; }
+      try {
+        const x = new URL(u, this.doc.baseURI);
+        pics.add(x.origin + x.pathname);
+      } catch {
+        pics.add(u);
+      }
+    };
+    for (const part of whole ? [] : own) {
+      for (const e of [part, ...part.querySelectorAll('*')]) {
+        if (e.closest(CHAT_ROW_OTHER) || [...e.classList].some((c) => c.startsWith('gsb-'))) continue;
+        for (const a of ['src', 'poster']) { const v = e.getAttribute(a); if (v) add(v); }
+        for (const a of ['alt', 'aria-label']) { const v = e.matches('img, video, canvas, [role="img"]') && e.getAttribute(a); if (v) pics.add(`${a}:${v}`); }
+        const set = e.getAttribute('srcset');
+        if (set) for (const c of set.split(',')) add(c.trim().split(' ')[0] ?? '');
+        const style = e.getAttribute('style');
+        if (style?.includes('url(')) for (const m of style.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/g)) add(m[2] ?? '');
+      }
+    }
+    // A row with no parts of its own: its pictures' descriptions and labels (an emote's name), checked for names when one is added.
+    const labels = whole ? [...row.querySelectorAll('img, [role="img"]')].filter((e) => ![...e.classList].some((c) => c.startsWith('gsb-')))
+      .flatMap((e) => ['alt', 'aria-label', 'title'].map((a) => e.getAttribute(a)?.trim() ?? '')).filter(Boolean) : undefined;
+    return { whole, text: whole ? text : String(textKey(text)), pics: [...pics].sort().join('\u0001'), labels };
+  }
+
+  /**
+   * What names a text holds, to tell whether more words brought a new one (a name split between the old words and the added, a second
+   * strong name of the same kind, a short name grown into a longer one).
+   */
+  private namesIn(text: string): string {
+    const f = this.matcher.inspect(text);
+    const sorted = (x?: Set<string>) => [...(x ?? [])].sort().join(',');
+    return [sorted(f.strong), sorted(f.weak), sorted(f.strongGroups), sorted(f.weakGroups), f.weakTerms, f.mentions, f.context].join('|');
+  }
+
+  /** A shown row with no parts of its own still holds the shown message: the same words or more without a new name, and no new named picture. */
+  private sameShownLine(w: ShownRowKey, now: ShownRowKey): boolean {
+    if (now.text !== w.text) {
+      if (!now.text || !w.text || !now.text.startsWith(w.text) || this.namesAny(now.text.slice(w.text.length))) return false;
+      if (this.namesIn(now.text) !== (w.names ?? this.namesIn(w.text))) return false;
+    }
+    const old = new Set(w.labels ?? []);
+    return !(now.labels ?? []).some((l) => !old.has(l) && this.namesAny(l));
   }
 
   /**
@@ -6268,9 +6667,26 @@ export class Scanner {
     const row = lines ? el?.closest(lines) : null;
     const was = row ? this.chatRowText.get(row) : undefined;
     if (!row || was === undefined) return;
-    // The same message with something added (a reaction, "edited") or still filling in is not a new one.
-    const now = this.textOf(row, CHAT_ROW_KEY).trim();
-    if (now.startsWith(was) || was.startsWith(now)) return;
+    // A row the person showed holds the same message only while its own words and pictures are exactly the same (chatRowShownKey): a name
+    // added to it, or a new picture, is not shown by the old press. A covered row: the same message with something added or still filling
+    // in is not a new one (an empty row is: anything in it is new), nor a covered one whose time, reactions or marks changed. A picture swapped under
+    // a cover is judged again by rejudge, whose guards stop a site answering each cover with another picture.
+    const revealed = row.hasAttribute('data-gsb-revealed') || !!row.querySelector('[data-gsb-revealed]');
+    // A row still shown (also one shown before a restart): the start of all its words but names, with its time, reactions, marks and the
+    // message it replies to, is as last noted too.
+    const start = revealed ? this.textOf(row, CHAT_ROW_KEY).trim() : was.start;
+    const sameStart = start.startsWith(was.start) || was.start.startsWith(start);
+    if (was.shown !== undefined && revealed) {
+      // A row with no parts of its own (a live chat's line) keeps the old rule for its words: something added (a reaction count) is not a
+      // new message, but an empty one is.
+      const now = this.chatRowShownKey(row);
+      const w = was.shown!;
+      // ...unless what was added holds a listed name, completes one, or is a picture named by one (sameShownLine).
+      if (now.pics === w.pics && (now.whole ? this.sameShownLine(w, now) : now.text === w.text) && sameStart) return;
+    } else {
+      const now = this.chatRowKey(row);
+      if (sameStart && (now === was.text || (now && was.text && (now.startsWith(was.text) || was.text.startsWith(now))))) return;
+    }
     this.chatRowText.delete(row);
     for (const c of [row, ...row.querySelectorAll('[data-gsb], [data-gsb-revealed]')]) {
       if (this.revealed.has(c)) { this.revealed.delete(c); c.removeAttribute('data-gsb-revealed'); }
@@ -7194,7 +7610,7 @@ export class Scanner {
     if (why === 'near-game' || why === 'media' || this.playerCovers.has(el)) this.shownPictureCovers.add(el);
     else this.shownPictureCovers.delete(el);
     this.uncoverEl(el);
-    this.noteChatRow(el);
+    this.noteChatRow(el, true);
     el.setAttribute('data-gsb-revealed', '');
     this.revealed.add(el);
     // Shown: its media get back the sound and play this extension took (a page about the game mutes them all, not only under
@@ -7372,6 +7788,9 @@ export class Scanner {
       if (!this.opts.keepRevealed) r.querySelectorAll('[data-gsb-revealed]').forEach((e) => e.removeAttribute('data-gsb-revealed'));
     }
     if (!this.opts.keepRevealed) this.revealed = new WeakSet();
+    this.rejudged = new WeakMap();
+    this.rejudgeRuns = new WeakMap();
+    this.rejudgeGen++;
     syncReaders(this.doc);
   }
 

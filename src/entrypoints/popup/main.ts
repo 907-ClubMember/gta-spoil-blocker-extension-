@@ -1,6 +1,8 @@
+import { adapterFor } from '../../adapters';
 import '../../ui/style.css';
 import { el, restoreFocus, rememberFocus, twoPress } from '../../ui/dom';
 import { DONATE_URL, MAKER_URL, RELEASES_URL } from '../../donate';
+import { ownReleasesPage } from '../../own-releases';
 import { HIDDEN_GROUP_TEXT, PROTECT_TEXT, TEXT, updateNotice } from '../../text';
 import { DEFAULT_SETTINGS, addPattern, blackoutLine, blackoutOn, blockingStatus, listVerdict, loadSettings, normalizeHost, normalizeSettings, pagePattern, patternChoices, patternLabel, removePattern, samePattern, saveSettings, shortLabel, settingsForUrl, groupDeciding, groupSwitchedOff, sitePicturesChoice, urlMatches, withSitePictures, type Settings, type SitePattern } from '../../settings';
 import { cleanTally, describeTally, type HiddenTally } from '../../hidden';
@@ -16,6 +18,8 @@ const app = document.getElementById('app')!;
 let moreOpen = false;
 let updateOpen = false;
 let countTimer = 0;
+/** The fan map's filters are unfolded: kept across a redraw. */
+let filtersOpen = false;
 /** Just turned off on this page: Undo takes back `added` (nothing, if the same entry was already there). */
 let pageOff: { url: string; added?: SitePattern } | undefined;
 
@@ -30,6 +34,15 @@ function tabHost(url?: string): string {
     return u.protocol === 'http:' || u.protocol === 'https:' ? normalizeHost(u.hostname) : '';
   } catch {
     return '';
+  }
+}
+
+function onFanMap(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return !!adapterFor(u.hostname, u.pathname)?.entries;
+  } catch {
+    return false;
   }
 }
 
@@ -52,6 +65,8 @@ async function render() {
   // A site's own "never hide anything here" setting, under its longest matching name.
   const siteOffKeys = host ? Object.keys(s.sites).filter((k) => s.sites[k]!.off && (host === k || host.endsWith(`.${k}`))) : [];
   const offHere = !!host && s.enabled && !settingsForUrl(s, tabUrl).enabled;
+  // The extension's own releases pages: never covered, built in, so there is nothing to turn back on (own-releases.ts).
+  const ownReleases = !!host && ownReleasesPage(tabUrl);
   // Switched off for a group of sites (Livestream sites, YouTube): this site alone can be turned back on (its own off: false).
   const offGroup = host && !safeEntries.length && !siteOffKeys.length ? groupSwitchedOff(s, tabUrl) : undefined;
 
@@ -66,7 +81,7 @@ async function render() {
   toggle.setAttribute('role', 'switch');
   toggle.addEventListener('change', () => update({ enabled: toggle.checked }));
   const head = el('div', { class: 'top' }, el('img', { src: chrome.runtime.getURL('/icon/32.PNG'), alt: '', width: 24, height: 24 }), el('h1', {}, TEXT.popupTitle), toggle);
-  const statusLine = el('p', { class: `status ${on ? 'on' : 'off'}`, role: 'status' }, status.on && offHere ? (safeEntries.length && safeEntries.every((p) => p.kind === 'page') ? TEXT.masterOffPage : TEXT.masterOffHere) : status.text);
+  const statusLine = el('p', { class: `status ${on ? 'on' : 'off'}`, role: 'status' }, status.on && offHere ? (ownReleases || (safeEntries.length && safeEntries.every((p) => p.kind === 'page')) ? TEXT.masterOffPage : TEXT.masterOffHere) : status.text);
 
   const body: Node[] = [head, statusLine];
   // A fast chat (Discord, Twitch, Kick, YouTube live chat): how its messages are judged, in one line.
@@ -177,11 +192,25 @@ async function render() {
     body.push(el('label', { class: 'field' }, el('span', {}, TEXT.protect.name), pick));
   }
 
+  // The fan map of the game: what it covers by category can be shown, here only, folded away.
+  if (on && onFanMap(tabUrl)) {
+    const boxes = (['eggs', 'events'] as const).map((k) => {
+      const box = el('input', { type: 'checkbox', checked: s.mapShow[k], id: `map-${k}` });
+      box.addEventListener('change', async () => update({ mapShow: { ...(await loadSettings()).mapShow, [k]: box.checked } }));
+      return el('label', { class: 'check' }, box, ` ${TEXT.siteFilters[k]}`);
+    });
+    const filters = el('details', { class: 'site-filters', open: filtersOpen }, el('summary', {}, TEXT.siteFilters.name), ...boxes);
+    filters.addEventListener('toggle', () => (filtersOpen = filters.open));
+    body.push(filters);
+  }
+
   // This site: one click for the usual choice, the narrower ones folded away.
   // Done and Undo only while the entry this popup added is still saved; anything else forgets it.
   const done = pageOff?.url === tabUrl && pageOff.added && s.allowSites.some((p) => samePattern(p, pageOff!.added!)) ? pageOff : (pageOff = undefined);
   const choices = host ? patternChoices(tabUrl).slice(0, 4) : [];
-  if (done) {
+  if (ownReleases) {
+    // Nothing to offer here: the page is never covered whatever is chosen.
+  } else if (done) {
     const undo = el('button', { class: 'wide' }, TEXT.pageOffUndo);
     undo.addEventListener('click', async () => {
       pageOff = undefined;

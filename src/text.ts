@@ -35,6 +35,8 @@ export const RELEASE_NOTES = words.releaseNotes as unknown as Record<string, rea
 type Examples = readonly (readonly [string, string, string])[];
 
 export const TEXT = {
+  /** Shown only on the fan map of the game. */
+  siteFilters: { name: 'Site filters', events: 'Show random events', eggs: 'Show Easter eggs' },
   ...words.text,
   welcome: words.welcome,
   allowSites: { ...words.text.allowSites, examples: words.text.allowSites.examples as unknown as Examples },

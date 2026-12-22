@@ -6,10 +6,12 @@ import { activeList, builtinList } from '../list/store';
 import { CATEGORIES, type SpoilerList } from '../types';
 import { shapeTerms } from '../levels';
 import { adapterFor } from '../adapters';
+import { siteTerms, watchEntries } from '../content/site-entries';
 import { staleRule } from '../adapters/stale';
 import { BLACKOUT_WORDS, DEFAULT_SETTINGS, timerNextChange, addressChange, blackoutNextChange, blackoutOn, isSuspended, listVerdict, loadSettings, picturesFor, settingsChangedSince, settingsForUrl, siteDecisionKey, strictnessSource, type ListVerdict, type Settings } from '../settings';
 import { isSearchPage, offSelector } from '../adapters/parts';
 import { extensionAlive, keepLast } from '../keep-last';
+import { ownReleasesPage } from '../own-releases';
 import { DEBUG_WHY } from '../debug-flag';
 import { BETA } from '../beta-flag';
 import { createCountPort } from '../count-port';
@@ -89,13 +91,82 @@ export default defineContentScript({
           done(undefined); // extension reloaded: use the fallback
         }
       });
-    /** The address to decide by right now (frames: the last known one). */
-    const decisionUrl = () => (isTop ? location.href : tabUrl ?? fallbackUrl());
+    /**
+     * The address to decide by right now (frames: the last known one). The extension's own releases pages are left uncovered in the top
+     * frame only: a frame decides by an address it was told, which can be an old one, so inside those pages it is read by its own site.
+     */
+    const decisionUrl = () => {
+      // Maybe leaving the own releases pages (leaveSoon): read as an ordinary page of the site till the address is checked again.
+      if (isTop) return forceRead ? new URL(location.href).origin + '/' : location.href;
+      const u = tabUrl ?? fallbackUrl();
+      return ownReleasesPage(u) ? new URL(u).origin + '/' : u;
+    };
+    /**
+     * Moved without a reload onto the extension's own releases pages (top frame): the covers already made stay on as held until they
+     * leave with the old page (one the site keeps stays covered: never a leak), and the title stays covered too. Off when the address
+     * is anywhere else.
+     */
+    let keepHold = false;
+    /**
+     * Top frame on the own releases pages, nothing read: the site may be leaving them with the new page's content put in before the new
+     * address (a Turbo render, a frame that moves the address after it). Its own events start a read as an ordinary page (forceRead)
+     * until the address is checked again: a new address decides as usual; the same one after FORCE_MS reads it as the releases again,
+     * except after a frame render (its content stays on this address: read till the address changes or the page reloads). Content put
+     * in with no event is not taken as leaving (hover cards, opened parts): read once the address changes. Watched only there
+     * (watchLeaving), so no other page pays for it.
+     */
+    let forceRead = false;
+    /** The read was started by a frame render: the FORCE_MS check does not end it. */
+    let forceSticky = false;
+    let forceTimer: number | undefined;
+    const FORCE_MS = 3000;
+    let unwatchLeaving: (() => void) | null = null;
+    const leaveSoon = (sticky: boolean) => {
+      if (forceRead || scanner || !ownReleasesPage(location.href)) return;
+      forceRead = true;
+      forceSticky = sticky;
+      keepHold = false; // what the read covers decides now; holds left from an arrival are lifted by it
+      clearTimeout(forceTimer);
+      forceTimer = window.setTimeout(() => {
+        if (!forceRead) return;
+        if (location.href !== seenHref) return void checkAddress();
+        if (forceSticky) return;
+        forceRead = false;
+        void start();
+      }, FORCE_MS);
+      void start();
+    };
+    /**
+     * When the address last became this one (0: the page load). A render in the ARRIVAL_MS after it is the arrival's own
+     * page (Turbo renders after the new address), not a move away; a visit (sent before any new address) always counts.
+     */
+    let arrivedAt = 0;
+    const ARRIVAL_MS = 2000;
+    const settled = () => performance.now() - arrivedAt > ARRIVAL_MS;
+    const onTurbo = (e: Event) => { if (e.type === 'turbo:visit' || settled()) leaveSoon(e.type === 'turbo:before-frame-render'); };
+    const TURBO_EVENTS = ['turbo:visit', 'turbo:before-render', 'turbo:before-frame-render'];
+    const watchLeaving = () => {
+      if (unwatchLeaving) return;
+      for (const t of TURBO_EVENTS) document.addEventListener(t, onTurbo, true);
+      // An address changed with no navigation event is noticed with the next change of the page.
+      const mo = new MutationObserver(() => checkAddress());
+      mo.observe(document.documentElement, { childList: true, subtree: true });
+      unwatchLeaving = () => {
+        for (const t of TURBO_EVENTS) document.removeEventListener(t, onTurbo, true);
+        mo.disconnect();
+        unwatchLeaving = null;
+      };
+    };
     /** The address changed without a reload: start again only if that changes the Safe/Strict answer, the search-page skip or a site's own choices. */
     const checkAddress = () => {
       if (isTop) {
         if (location.href === seenHref) return;
+        const prev = seenHref;
         seenHref = location.href;
+        arrivedAt = performance.now();
+        if (forceRead) { forceRead = forceSticky = false; clearTimeout(forceTimer); }
+        // Arriving from another page (from one release to another nothing old is kept).
+        if (ownReleasesPage(seenHref) && !ownReleasesPage(prev)) keepHold = true;
         send({ type: 'pageUrl', url: location.href });
         // The next video on the same page: its reused parts are judged afresh (spoiler accounts).
         scanner?.addressChanged();
@@ -370,6 +441,7 @@ export default defineContentScript({
     };
 
     const stop = (keepReveals = false, settingsSaved = false) => {
+      unwatchLeaving?.();
       observer?.disconnect();
       observer = null;
       clearTimeout(timer);
@@ -438,6 +510,11 @@ export default defineContentScript({
     let goodList: SpoilerList | undefined;
     const start = async (listUpdate = false, settingsSaved = false) => {
       if (!listUpdate) titleShown = false;
+      // A scan still running here means the address moved onto the own releases pages before checkAddress saw it (a list update or a
+      // timer came first): its covers are kept as well.
+      if (isTop && scanner && !forceRead && location.href !== seenHref && ownReleasesPage(location.href) && !ownReleasesPage(seenHref)) keepHold = true;
+      // A settings save (switched off, paused, anything) gives everything back as usual.
+      if (settingsSaved) keepHold = false;
       holdCovers();
       stop(listUpdate, settingsSaved);
       reported = undefined; // a restart tells the background again, so no stale answer survives
@@ -453,8 +530,9 @@ export default defineContentScript({
           await restart(mine, goodList ?? builtinList()).catch((again) => console.warn('Spoiler Blocker: the fallback start failed too', (again as Error)?.name));
         }
       } finally {
-        // A start overtaken by a newer one leaves the hold to it; otherwise every way out (paused, Safe page, scanned) lifts it.
-        if (mine === generation) {
+        // A start overtaken by a newer one leaves the hold to it; otherwise every way out (paused, Safe page, scanned) lifts it,
+        // except an arrival on the own releases pages without a reload (keepHold).
+        if (mine === generation && !keepHold) {
           releaseHold();
           guardTitle();
         }
@@ -478,7 +556,8 @@ export default defineContentScript({
       }
       if (mine !== generation) return;
       const url = decisionUrl();
-      if (isTop) seenHref = url;
+      if (isTop) seenHref = location.href;
+      if (!isTop || !ownReleasesPage(url) || !saved.enabled || isSuspended(saved, Date.now())) keepHold = false;
       lastSaved = saved;
       verdict = listVerdict(saved, url);
       decided = siteDecisionKey(saved, url, host);
@@ -488,8 +567,13 @@ export default defineContentScript({
       remembering = s.rememberReveals;
       searchSkipped = skipsSearch(saved, url);
       // Not hiding here (off for this site or page, paused, a skipped search page): the sound and play we took come back.
-      const off = () => { giveBackMedia([document, ...shadowRoots()]); report(false); };
-      if (!s.enabled) return void off();
+      // (Not while the old page's covers are kept on the own releases pages: its videos stay as taken until it goes.)
+      const off = () => { if (!keepHold) giveBackMedia([document, ...shadowRoots()]); report(false); };
+      if (!s.enabled) {
+        // Only where the site itself would be read: switched off for all of github.com there is nothing to leave to.
+        if (isTop && !forceRead && ownReleasesPage(location.href) && settingsForUrl(saved, new URL(location.href).origin + '/', host).enabled) watchLeaving();
+        return void off();
+      }
       const now = Date.now();
       if (isSuspended(s, now)) {
         // Paused, past the end date, or the story is finished: look again when the pause ends.
@@ -504,7 +588,9 @@ export default defineContentScript({
       const rule = adapterFor(host, location.pathname);
       const site = genericAt === here ? null : rule;
       // What to protect (levels and kinds), trailers and the per-category switches shape the list before matching.
-      const terms = shapeTerms(list.terms, s);
+      // On the fan map, ordinary place names are left out, unless the person asked for more to be hidden.
+      const relaxMap = !!rule?.entries && articleRelaxed(s, DEFAULT_SETTINGS, blackoutOn(s, list.release, Date.now()));
+      const terms = shapeTerms(relaxMap ? siteTerms(list.terms) : list.terms, s);
       const accounts = accountKeys(s);
       const matcher = new Matcher({
         terms,
@@ -583,7 +669,7 @@ export default defineContentScript({
       };
       const dark = blackoutOn(s, list.release, Date.now());
       const readable = readableNames(list.terms, s, DEFAULT_SETTINGS, dark);
-      const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.add(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
+      const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.add(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, gameMap: rule?.entries, contextBlocks: site?.contextBlocks, contextPath: site?.contextPath, strictBlocks: site?.strictBlocks, threadStrictBlocks: site?.threadStrictBlocks, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, videoLayers: site?.videoLayers, clickLayers: site?.clickLayers, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
       scanner = sc;
       // A title swapped before this start (the tab shows our label): the new scan reads the page's own one.
       if (isTop && shownTitle !== null && document.title === shownTitle) sc.setRealTitle(realTitle, shownTitle);
@@ -603,6 +689,12 @@ export default defineContentScript({
         firstThrow = { e };
         // Its parts, one by one (a read of the whole body that throws every time would never be read).
         if (document.body) for (const c of document.body.childNodes) queue.add(c);
+      }
+      // The fan map's entries: covered by category or by their words, each as it appears ("pictures only" covers no words, nor the tab's title).
+      if (rule?.entries && !pics.values.thumbsOnly) {
+        const stopEntries = watchEntries(document, s.mapShow, (el, byKind) => { if (scanner === sc) sc.coverEntry(el, byKind, undefined, true); });
+        const rest = untop;
+        untop = () => { stopEntries(); rest?.(); };
       }
       sc.holdPlaying();
       // Read the whole page without error: a later failed start falls back to this list.

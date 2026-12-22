@@ -172,6 +172,15 @@ const NOTES_SEL = `li[id^="cite_note"], sup.reference, ${CONTENTS}`;
 /** What our own work adds (a box, a sentence wrapper, a label) is no change of the page. */
 const OURS_SEL = '[data-gsb-storybox], [data-gsb-sentence], .gsb-bar, .gsb-tip';
 
+/** Tables covered whole: a track listing (track titles can tell story) and, on a world article, the fact box. */
+const WHOLE_TABLES = 'table.tracklist, table.infobox';
+/** A fact box row that names who plays or voices someone. */
+const CAST_ROW = /^\s*(?:starring|voices?(?: of)?|voiced by|cast|featuring|portrayed by)\s*$/i;
+export const wholeTables = (body: Element, factBox: boolean): Element[] => [
+  ...body.querySelectorAll(factBox ? WHOLE_TABLES : 'table.tracklist'),
+  ...(factBox ? [] : [...body.querySelectorAll('table.infobox th')].filter((th) => CAST_ROW.test(th.textContent ?? '')).flatMap((th) => [...(th.parentElement?.querySelectorAll('td') ?? [])])),
+];
+
 /** True when what was just read can hold, or be part of, a story section (its heading, or a sibling of a heading on flat markup). */
 export function mayChangeSections(root: Node, body: Element): boolean {
   const el = root.nodeType === 1 ? (root as Element) : root.parentElement;
@@ -179,7 +188,7 @@ export function mayChangeSections(root: Node, body: Element): boolean {
   // A piece of text (also the tail our own text split leaves) matters only inside a heading.
   if (root.nodeType !== 1) return !!el.closest(HEADINGS_SEL);
   if (el.contains(body) || el.parentElement === body || el.parentElement?.tagName === 'SECTION') return true;
-  return !!el.closest(HEADINGS_SEL) || !!el.querySelector(HEADINGS_SEL);
+  return !!el.closest(HEADINGS_SEL) || !!el.querySelector(HEADINGS_SEL) || el.matches(WHOLE_TABLES) || !!el.querySelector(WHOLE_TABLES);
 }
 
 /** Whether `root` sits beside a heading or a story box: a section laid flat inside some wrapper, which a new part there belongs to.
@@ -201,13 +210,19 @@ export function mayChangeNotes(root: Node, body: Element): boolean {
   return el.contains(body) || !!el.closest(NOTES_SEL) || !!el.querySelector(NOTES_SEL) || mayChangeSections(root, body);
 }
 
-/** The elements to cover for the story headings of `body`: the outermost ones only (a story section's subsections are inside it). */
-export function storySections(body: Element): Element[] {
+/** The elements to cover for the story headings of `body`: the outermost ones only (a story section's subsections are inside it).
+ *  With `namesGame` (a world article) also a section headed with the game's title, with the heading itself, and "See also". One pass for
+ *  all of them: a second one would take an inner section's box for its own and reorder the article. */
+export function storySections(body: Element, namesGame?: (text: string) => boolean): Element[] {
   const out: Element[] = [];
   for (const h of body.querySelectorAll('h2, h3, h4, h5, h6')) {
     if (out.some((s) => s.contains(h))) continue;
-    if (!storyHeadingText(headingWords(h))) continue;
+    const words = headingWords(h);
+    const bare = words.replace(/\[[^\]]*\]/g, '').trim();
+    const game = !!namesGame?.(bare);
+    if (!game && !(namesGame && bare.toLowerCase() === 'see also') && !storyHeadingText(words)) continue;
     const s = sectionOf(h, body);
+    if (game) out.push(h.parentElement?.classList.contains('mw-heading') ? h.parentElement : h);
     if (s) out.push(s);
   }
   return out;

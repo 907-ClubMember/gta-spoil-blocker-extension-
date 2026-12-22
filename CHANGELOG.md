@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.1.28
+
+### Highlights
+
+- The fan map of the game (https://gta6.fbritoferreira.com/) is now supported with strict covering. It is recommended, and the maintainer uses it.
+- About 1 in 4 entries on the fan map are covered by default, mostly as whole categories (random events, Easter eggs and a few others), the rest by their wording. The popup's Site filters show random events and Easter eggs again.
+- Wikipedia pages about the game: a few more pages are covered like the main one; track lists and cast lines are hidden, and more story-type sentences are covered. Award entries for acting categories are hidden.
+- On Discord, a message with a spoiler name only in a picture's description no longer freezes the tab.
+
+### Fixes
+
+#### All sites
+- A site's own style rules can no longer take the blur off a covered post.
+- The extension's own GitHub releases pages are never covered.
+
+#### Fan map
+- The fan map of the game (https://gta6.fbritoferreira.com/) is now supported with strict covering. It is recommended, and the maintainer uses it.
+- About 1 in 4 entries on the fan map are covered by default, mostly as whole categories (random events, Easter eggs and a few others), the rest by their wording. The popup's Site filters show random events and Easter eggs again.
+- Packages on the fan map are no longer hidden with Easter eggs.
+
+#### Wikipedia
+- Wikipedia pages about the game: a few more pages are covered like the main one; track lists and cast lines are hidden, and more story-type sentences are covered. Award entries for acting categories are hidden.
+
+#### Reddit
+- Reddit search: the label on a covered thumbnail or media tile can be clicked.
+
+#### Instagram
+- Instagram reels: a reel's video and its backdrop show with one label, and the label can be clicked with a mouse.
+
+#### Live chat
+- Live chat (YouTube, Twitch, Kick): a line you showed is covered again if it grows into a new listed name.
+
+#### Discord
+- On Discord, a message with a spoiler name only in a picture's description no longer freezes the tab.
+
 ## 0.1.27
 
 ### Highlights

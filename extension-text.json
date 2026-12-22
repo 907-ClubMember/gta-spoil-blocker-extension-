@@ -479,11 +479,11 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
-    "v0_1_27": [
-      "Pop-ups and menus opened from inside a covered post are now covered in more cases, before they appear on screen.",
-      "A dialog opened inside a hidden post now gets a bar to show it in more cases, so the page is not left blocked by a box you cannot see until you press Esc.",
-      "On Wikipedia, reference titles about how players reacted to a big story moment are now covered.",
-      "On Reddit, part of the sidebar shows for a moment less often when you scroll fast."
+    "v0_1_28": [
+      "The fan map of the game (https://gta6.fbritoferreira.com/) is now supported with strict covering. It is recommended, and the maintainer uses it.",
+      "About 1 in 4 entries on the fan map are covered by default, mostly as whole categories (random events, Easter eggs and a few others), the rest by their wording. The popup's Site filters show random events and Easter eggs again.",
+      "Wikipedia pages about the game: a few more pages are covered like the main one; track lists and cast lines are hidden, and more story-type sentences are covered. Award entries for acting categories are hidden.",
+      "On Discord, a message with a spoiler name only in a picture's description no longer freezes the tab."
     ],
     "v0_1_16": [
       "Covered text can no longer show its name in a hover tooltip on links and buttons inside comments and replies.",

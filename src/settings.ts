@@ -1,4 +1,6 @@
+import type { SiteShow } from './content/site-entries';
 import { parseAccount } from './accounts';
+import { ownReleasesPage } from './own-releases';
 import { isNewerVersion } from './versions';
 import { DEFAULT_HINTS } from './matcher/hints';
 import { TEXT } from './text';
@@ -160,9 +162,12 @@ export interface Settings {
   /** "I have finished the story": nothing is hidden. */
   storyFinished: boolean;
   showBadge: boolean;
+  /** On the fan map of the game: the categories shown that are otherwise covered. */
+  mapShow: SiteShow;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
+  mapShow: { events: false, eggs: false },
   enabled: true,
   strictness: 'medium',
   hideMode: 'blur',
@@ -306,6 +311,7 @@ export function normalizeSettings(raw: unknown): Settings {
     allowStores: typeof r.allowStores === 'boolean' ? r.allowStores : d.allowStores,
     storyFinished: typeof r.storyFinished === 'boolean' ? r.storyFinished : d.storyFinished,
     showBadge: typeof r.showBadge === 'boolean' ? r.showBadge : d.showBadge,
+    mapShow: { events: (r.mapShow as SiteShow | undefined)?.events === true, eggs: (r.mapShow as SiteShow | undefined)?.eggs === true },
   };
   return presetMatching(out);
 }
@@ -613,11 +619,11 @@ export function withGroupPictures(s: Pick<Settings, 'siteGroups'>, group: SiteGr
   return next ? { ...s.siteGroups, [group]: next } : rest;
 }
 
-/** What the two address lists say about one address. Safe wins over Strict. */
+/** What the two address lists say about one address. Safe wins over Strict. The extension's own releases pages are always Safe (own-releases.ts). */
 export type ListVerdict = 'safe' | 'strict' | 'normal';
 
 export function listVerdict(s: Pick<Settings, 'allowSites' | 'blockSites'>, url: string): ListVerdict {
-  if (urlMatches(url, s.allowSites)) return 'safe';
+  if (ownReleasesPage(url) || urlMatches(url, s.allowSites)) return 'safe';
   if (urlMatches(url, s.blockSites)) return 'strict';
   return 'normal';
 }
