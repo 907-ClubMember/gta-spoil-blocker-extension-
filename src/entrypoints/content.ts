@@ -78,8 +78,10 @@ export default defineContentScript({
       const top = location.ancestorOrigins?.[location.ancestorOrigins.length - 1];
       return top && top !== 'null' ? top : location.href;
     };
+    /** The question about the tab's address still waiting for its answer: a start that overtakes another shares it, not a second wait. */
+    let asked: Promise<string | undefined> | undefined;
     const askTabUrl = () =>
-      new Promise<string | undefined>((resolve) => {
+      (asked ??= new Promise<string | undefined>((resolve) => {
         const timeout = setTimeout(() => resolve(undefined), 1500);
         const done = (u: unknown) => {
           clearTimeout(timeout);
@@ -90,7 +92,7 @@ export default defineContentScript({
         } catch {
           done(undefined); // extension reloaded: use the fallback
         }
-      });
+      }).finally(() => { asked = undefined; }));
     /**
      * The address to decide by right now (frames: the last known one). The extension's own releases pages are left uncovered in the top
      * frame only: a frame decides by an address it was told, which can be an old one, so inside those pages it is read by its own site.
@@ -669,7 +671,7 @@ export default defineContentScript({
       };
       const dark = blackoutOn(s, list.release, Date.now());
       const readable = readableNames(list.terms, s, DEFAULT_SETTINGS, dark);
-      const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.add(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, gameMap: rule?.entries, contextBlocks: site?.contextBlocks, contextPath: site?.contextPath, strictBlocks: site?.strictBlocks, threadStrictBlocks: site?.threadStrictBlocks, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: site?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, videoLayers: site?.videoLayers, clickLayers: site?.clickLayers, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
+      const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.add(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, gameMap: rule?.entries, contextBlocks: site?.contextBlocks, contextPath: site?.contextPath, strictBlocks: site?.strictBlocks, threadStrictBlocks: site?.threadStrictBlocks, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: (rule?.siteChromeStays ? rule : site)?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, videoLayers: site?.videoLayers, clickLayers: site?.clickLayers, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
       scanner = sc;
       // A title swapped before this start (the tab shows our label): the new scan reads the page's own one.
       if (isTop && shownTitle !== null && document.title === shownTitle) sc.setRealTitle(realTitle, shownTitle);
@@ -1852,11 +1854,13 @@ export default defineContentScript({
         }
       });
 
-      await start();
-
+      // Before the first start: a list or a setting saved while that start runs reaches only who listens already (added after it, the page
+      // kept the old list, or the built-in one right after an install, until it was loaded again).
       chrome.storage.onChanged.addListener((changes, area) => {
         if (area === 'local' && (changes.settings || changes.list)) void start(!changes.settings, !!changes.settings);
       });
+
+      await start();
       // A tab frozen (back/forward cache) or in the background can miss a Resume, the wake timer or a settings change (a stricter choice,
       // the blackout, a restore) and stay unprotected. Shown again while not hiding, it looks again; a running scan starts again only if
       // the saved settings are not the ones it started with.

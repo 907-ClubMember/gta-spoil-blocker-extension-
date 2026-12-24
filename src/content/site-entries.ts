@@ -6,8 +6,9 @@
  */
 import { kindOf, type Term } from '../types';
 
-/** The entries: a row of the list, a search result, the popup's content, a line of a plain listing page. */
-export const ENTRY = 'details.in-view li, #results .result, .maplibregl-popup-content .pop, main li';
+/** The entries: a row of the list, a result of either search box (the second is the quick one, Ctrl K, with the open entry above its
+ *  results), the popup's content, a line of a plain listing page. */
+export const ENTRY = 'details.in-view li, #results .result, #palette-results .result, .palette-place, .maplibregl-popup-content .pop, main li';
 
 /** The name tip over a pin: one box, refilled for each pin, so it cannot be covered and shown entry by entry. */
 const NO_TIP = '.maplibregl-popup.tip { display: none !important; }';
@@ -59,6 +60,8 @@ function isLabel(entry: Element): boolean {
 
 function coveredWhole(entry: Element, show: SiteShow): boolean {
   if (isLabel(entry)) return false;
+  // The quick search also lists what can be done ("Help"), with a sign instead of a picture.
+  if (entry.querySelector('.palette-glyph')) return false;
   // A district's popup or suggestion, not an entry's: it goes by its words. (A suggestion drawn before the map is ready has no icon
   // either, but not the district's mark: covered.)
   const line = entry.querySelector('.pop-kind');

@@ -116,6 +116,8 @@ export interface Adapter {
   ownThreads?: string;
   /** The site's own header (a community's banner, name and tabs): its words are never read, so nothing in it is covered for them. Its pictures: keepClear. */
   siteChrome?: string;
+  /** siteChrome is kept when the page is read with the general rules (stale.ts). Only for parts that never hold other people's words. */
+  siteChromeStays?: boolean;
   /** Blocks that end a thread page's replies, whatever they hold (Reddit's "more posts" feed): see Scanner `threadEnd`. */
   threadEnd?: string;
   /** People's names and handles (display names, author lines): never matched against the list. `people`: person cards (their text is not read), except their `bio`, which only a high-risk signal covers. */
@@ -502,6 +504,10 @@ export const ADAPTERS: Adapter[] = [
     // The live player (read live: #injected-channel-player holds the <video id="video-player">): never covered, muted or paused. Recorded media is not live.
     keepClear: '#injected-channel-player, #video-player',
     keepClearNot: /\/(?:video|videos|clips?)\/|[?&]clip=/,
+    // The cookie-settings dialog (OneTrust): the site's own words, in the page while hidden. Live smoke 2026-12-21: two of its entries covered.
+    siteChrome: '#onetrust-consent-sdk',
+    // Its own list entries can cause the switch to the general rules, and it holds nobody's posts.
+    siteChromeStays: true,
     chat: true,
     chatLines: '#chatroom-messages [data-index]',
   },

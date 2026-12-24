@@ -479,6 +479,11 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
+    "v0_1_30": [
+      "Fan map: the quick search (Ctrl+K) now covers the same entries as the search in the side panel.",
+      "A new spoiler list or a changed setting is now used right away on a page that is still loading.",
+      "Kick: the cookie settings window is no longer partly covered."
+    ],
     "v0_1_29": [
       "The fan map of the game (https://gta6.fbritoferreira.com/) is now supported with strict covering. It is recommended, and the maintainer uses it.",
       "About 1 in 4 entries on the fan map are covered by default, mostly as whole categories (random events, Easter eggs and a few others), the rest by their wording. The popup's Site filters show random events and Easter eggs again.",

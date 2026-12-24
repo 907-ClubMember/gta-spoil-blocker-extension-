@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.30
+
+### Highlights
+
+- Fan map: the quick search (Ctrl+K) now covers the same entries as the search in the side panel.
+- A new spoiler list or a changed setting is now used right away on a page that is still loading.
+- Kick: the cookie settings window is no longer partly covered.
+
+### Fixes
+
+#### All sites
+- A new spoiler list or a changed setting is now used right away on a page that is still loading.
+
+#### Fan map
+- Fan map: the quick search (Ctrl+K) now covers the same entries as the search in the side panel.
+
+#### Kick
+- Kick: the cookie settings window is no longer partly covered.
+
 ## 0.1.29
 
 ### Highlights
