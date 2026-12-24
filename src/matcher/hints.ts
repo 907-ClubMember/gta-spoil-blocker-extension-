@@ -59,6 +59,8 @@ export const SPOILER_WORDS = {
     'ending', 'endings', 'final mission', 'finale', 'dies', 'died', 'death', 'deaths', 'killed', 'kills', 'betrayal', 'betrays', 'betrayed',
     'twist', 'spoiler', 'spoilers', 'cutscene', 'cutscenes', 'secret ending', 'all missions', 'full story', 'walkthrough',
     'boss fight', 'explained',
+    // How the story ends, said another way.
+    'epilogue', 'post credits', 'how it ends',
     // Seen on a shared list of words to mute on X. A leak of the story, unlike a plain "leak" (news), is a spoiler with the game.
     'last mission', 'story leak', 'story leaks', 'story leaked', 'plot leak', 'plot leaks', 'plot leaked',
   ],

@@ -1,4 +1,5 @@
 import { PROTECT_THRESHOLD, presetKindModes, type Settings } from './settings';
+import { gameMarkers } from './matcher/markers';
 import { KIND_BASE_LEVEL, kindOf, levelOf, type Term } from './types';
 
 /** The settings that shape the list before matching. */
@@ -12,6 +13,7 @@ export type ShapeSettings = Pick<Settings, 'protect' | 'kindModes' | 'categoryMo
  * Under a preset, an entry the job raised to the preset's level is hidden even if its kind is set to Show.
  * Custom keeps that for every row still set as the preset it came from (`customBase`) sets it; a row the user changed is final.
  * A rare made-up name (`r`) follows its own row instead of its kind's, and stays a marker even when set to Show.
+ * The game's name counts in every usual spelling, and another game's title is no name of it (gameMarkers).
  * A kind that only marks pages (level 0, a brand) stays a marker under Show even when the job raised it.
  */
 export function shapeTerms(terms: Term[], s: ShapeSettings): Term[] {
@@ -19,7 +21,7 @@ export function shapeTerms(terms: Term[], s: ShapeSettings): Term[] {
   const threshold = PROTECT_THRESHOLD[base];
   const presetRow = presetKindModes(base);
   const out: Term[] = [];
-  for (const t of terms) {
+  for (const t of gameMarkers(terms)) {
     // Shown in the trailers, so the name itself may show. It still marks a post as about the game, so a plot post beside it hides.
     // A real person (Term.p) is never made a marker: its name alone would then mark every page it is on as about the game.
     if (s.allowTrailers && t.tr && !t.p) {

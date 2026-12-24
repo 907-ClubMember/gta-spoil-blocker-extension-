@@ -252,6 +252,11 @@ export const ADAPTERS: Adapter[] = [
       'yt-lockup-view-model', 'ytm-shorts-lockup-view-model',
       // The player's autoplay card at a video's end ("Up next in 5"): another video, judged on its own title and channel (0.1.10).
       '.ytp-autonav-endscreen-upnext-container',
+      // Community posts (a channel's Posts tab, the home feed): the words and the picture are one post. Without them the picture beside a
+      // covered text stayed in view. Then a playlist's rows beside the video, and the notification list.
+      'ytd-backstage-post-thread-renderer', 'ytd-post-renderer', 'ytd-playlist-panel-video-renderer', 'ytd-notification-renderer',
+      // The mobile site (m.youtube.com). Element names from YouTube's public page structure, not read from a saved page.
+      'ytm-video-with-context-renderer', 'ytm-compact-video-renderer', 'ytm-backstage-post-renderer', 'ytm-comment-thread-renderer',
     ].join(', '),
     // Its thumbnail is a box painted with a background picture, filled in and laid out only when the video ends: named, it is a picture
     // whatever its size then.
