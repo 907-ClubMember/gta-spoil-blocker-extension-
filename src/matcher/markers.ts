@@ -1,4 +1,5 @@
-/** Ways people write a game's name, made from its full title. Pure: no imports. */
+/** Ways people write a game's name, made from its full title. Pure: types only. */
+import type { Term } from '../types';
 
 const ROMAN = ['', 'i', 'ii', 'iii', 'iv', 'v', 'vi', 'vii', 'viii', 'ix', 'x', 'xi', 'xii', 'xiii', 'xiv', 'xv', 'xvi', 'xvii', 'xviii', 'xix', 'xx'];
 const WORDS = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
@@ -34,4 +35,40 @@ export function markerForms(title: string): string[] {
     }
   }
   return [...out];
+}
+
+/** Titles of the series' other games that carry no number, as they could reach the list as a name of this one. */
+const OTHER_TITLES = new Set([
+  'the ballad of gay tony', 'the lost and damned', 'episodes from liberty city', 'liberty city stories', 'vice city stories', 'chinatown wars',
+]);
+
+/** Another numbered game of the series ("GTA IV", "Grand Theft Auto 5"): any number but this game's. */
+function otherGame(name: string): boolean {
+  const n = name.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (OTHER_TITLES.has(n)) return true;
+  const m = /^(?:gta|grand theft auto) ?(\d+|[ivx]+|[a-z]+)$/.exec(n);
+  if (!m) return false;
+  const at = /^\d+$/.test(m[1]!) ? Number(m[1]) : Math.max(ROMAN.indexOf(m[1]!), WORDS.indexOf(m[1]!));
+  return at > 0 && at !== 6;
+}
+
+/**
+ * The list with the game's own names put right. Another game's title listed as a name of this one is left out: a post or page about
+ * that game would count as about this one. Each name left gives its other usual spellings (markerForms: "six" beside "6" and "VI"),
+ * so a post that writes the number as a word is about the game too.
+ */
+export function gameMarkers(terms: readonly Term[]): Term[] {
+  const isName = (t: Term) => t.s === 'context' && t.c === 'story';
+  const kept = terms.filter((t) => !(isName(t) && otherGame(t.t)));
+  const have = new Set(kept.filter(isName).map((t) => t.t.toLowerCase()));
+  const out = [...kept];
+  for (const t of kept) {
+    if (!isName(t)) continue;
+    for (const form of markerForms(t.t)) {
+      if (have.has(form)) continue;
+      have.add(form);
+      out.push({ ...t, t: form });
+    }
+  }
+  return out;
 }

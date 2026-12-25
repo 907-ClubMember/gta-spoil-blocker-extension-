@@ -215,6 +215,7 @@ export class Matcher {
   /** The game's name run together, for splitting it out of longer words (see the constructor and glued). */
   private gameDigit: string[] = [];
   private gameLetterRe: RegExp | null = null;
+  private gameLetters: string[] = [];
   private gamePlural = new Map<string, string[][]>();
   private strictness: Strictness;
   /** Opt-in debug: record the matched terms on each result. Off unless the person turns it on. */
@@ -264,6 +265,7 @@ export class Matcher {
     const joined = [...new Set(markers.map((m) => m.replace(/ /g, '')))].filter((w) => w.length >= 3).sort((a, b) => b.length - a.length);
     this.gameDigit = joined.filter((w) => /\p{N}/u.test(w));
     const letters = joined.filter((w) => !/\p{N}/u.test(w) && /^\p{L}+$/u.test(w));
+    this.gameLetters = letters;
     if (letters.length) this.gameLetterRe = new RegExp(letters.join('|'), 'giu');
     // "GAME 6s", "GAME VIs": the plural of a name written apart.
     for (const m of markers) {
@@ -422,7 +424,7 @@ export class Matcher {
 
   /** The game's name with a number in it, split out of a longer word; "GAME 6s" read as the name. */
   private glued(tokens: string[]): string[] {
-    if (!this.gameDigit.length && !this.gamePlural.size) return tokens;
+    if (!this.gameDigit.length && !this.gameLetters.length && !this.gamePlural.size) return tokens;
     const out: string[] = [];
     for (const tok of tokens) {
       const prefixes = this.gamePlural.get(tok);
@@ -443,9 +445,21 @@ export class Matcher {
           continue;
         }
       }
+      // A letters-only name in a lower-case hashtag ("#gameviending"): no capitals show the break, so what is left must be a word that
+      // matters here (a spoiler word, a hint word or a listed name). "gamevista" stays a word.
+      const l = this.gameLetters.find((g) => tok.length > g.length + 2 && ((tok.startsWith(g) && this.knownWord(tok.slice(g.length))) || (tok.endsWith(g) && this.knownWord(tok.slice(0, -g.length)))));
+      if (l) {
+        out.push(...(tok.startsWith(l) ? [l, tok.slice(l.length)] : [tok.slice(0, -l.length), l]));
+        continue;
+      }
       out.push(tok);
     }
     return out;
+  }
+
+  /** A single word that is a spoiler word, a hint word or a word of a listed name (four letters or more). */
+  private knownWord(w: string): boolean {
+    return w.length >= 4 && (!!this.spoilers.get(w)?.some((s) => s.tokens.length === 1) || !!this.hints.get(w)?.some((h) => h.length === 1) || this.vocab.has(w));
   }
 
   /**

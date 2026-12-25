@@ -2538,11 +2538,22 @@ export class Scanner {
     }
   }
 
-  /** Text drawn inside open shadow roots is read too; each new root is handed to the page watcher (content.ts) to observe. */
+  /** Custom elements asked for a closed root by a read and found without one: not asked again by each read around them, only by lateShadows. */
+  private noRoot = new WeakSet<Element>();
+  /** The root on `el` to read: an open one, or a custom element's closed one (rootOf). */
+  private rootToRead(el: Element): ShadowRoot | null {
+    if (el.shadowRoot || this.noRoot.has(el)) return el.shadowRoot;
+    const sr = rootOf(el);
+    // One not defined yet waits in undefinedHosts and is asked again there.
+    if (!sr && el.localName.includes('-')) this.noRoot.add(el);
+    return sr;
+  }
+
+  /** Text drawn inside shadow roots is read too, open or closed (rootOf); each new root is handed to the page watcher (content.ts) to observe. */
   private enterShadows(root: Element | Document | DocumentFragment): void {
-    const hosts = root.nodeType === 1 && (root as Element).shadowRoot ? [root as Element] : [];
+    const hosts = root.nodeType === 1 ? [root as Element] : [];
     for (const el of [...hosts, ...root.querySelectorAll('*')]) {
-      const sr = el.shadowRoot;
+      const sr = this.rootToRead(el);
       if (!sr || !this.takeRoot(sr)) continue;
       try {
         this.scan(sr);
@@ -2659,7 +2670,8 @@ export class Scanner {
   lateShadows(everywhere = false): ShadowRoot[] {
     const found: ShadowRoot[] = [];
     for (const el of this.undefinedHosts) {
-      if (el.shadowRoot && this.takeRoot(el.shadowRoot)) found.push(el.shadowRoot);
+      const sr = rootOf(el);
+      if (sr && this.takeRoot(sr)) found.push(sr);
       if (!el.isConnected || el.matches(':defined')) {
         this.undefinedHosts.delete(el);
         // Defined now: a closed root it got is seen through rootOf only. One in a cover is known from now on, not read (as noteRoots).
@@ -2667,7 +2679,10 @@ export class Scanner {
       }
     }
     if (everywhere) {
-      for (const r of [this.doc, ...shadowRoots()]) for (const el of r.querySelectorAll('*')) if (el.shadowRoot && this.takeRoot(el.shadowRoot)) found.push(el.shadowRoot);
+      for (const r of [this.doc, ...shadowRoots()]) for (const el of r.querySelectorAll('*')) {
+        const sr = rootOf(el);
+        if (sr && this.takeRoot(sr)) found.push(sr);
+      }
       // A root put on an element in a cover since, by a script with no press or focus (#11): found here at the latest.
       this.lateRoots();
     }
