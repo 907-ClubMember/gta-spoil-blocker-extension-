@@ -6,12 +6,15 @@
  */
 import { kindOf, type Term } from '../types';
 
-/** The entries: a row of the list, a result of either search box (the second is the quick one, Ctrl K, with the open entry above its
- *  results), the popup's content, a line of a plain listing page. */
-export const ENTRY = 'details.in-view li, #results .result, #palette-results .result, .palette-place, .maplibregl-popup-content .pop, main li';
+/** The entries: a row of the list, a result of either search box (the second is the quick one, Ctrl K), the
+ *  popup's content, a line of a plain listing page. */
+export const ENTRY = 'details.in-view li, #results .result, #palette-results .result, .maplibregl-popup-content .pop, main li';
 
-/** The name tip over a pin: one box, refilled for each pin, so it cannot be covered and shown entry by entry. */
-const NO_TIP = '.maplibregl-popup.tip { display: none !important; }';
+/**
+ * Boxes that repeat an entry's name and are refilled for the next entry, so they cannot be covered and shown entry by entry: the tip
+ * over a pin, and the open entry above the quick search's results (its popup says the same).
+ */
+const NO_TIP = '.maplibregl-popup.tip, .palette-place { display: none !important; }';
 
 /** Category keys covered whole, in doubt too. The first two can be shown from the popup. */
 const COVERED = new Set(['event', 'easteregg', 'safehouse', 'gang', 'other', 'side']);
@@ -34,6 +37,38 @@ export const SIDE_HEADS = new Map<number, string>([[0x7d0fc226, 'side']]);
 /** Its key in the site's sidebar (the entries' own kind, told by their icon). */
 export const SIDE_KEYS = new Set([0x525e2f4c]);
 const pageKind = (slug: string): string | undefined => PAGE_KIND[slug] ?? SIDE_PAGES.get(hash(slug));
+
+/**
+ * Single entries that hint at the story though their category is a plain one, by the hash of their id or of their name, so that one the
+ * site renames is still told by the other; what they are is not written here. The search boxes and the "in view" list show no id. Where
+ * others have the same name, by name, type and district, in the search boxes only (they search the remarks, so a hit can hint).
+ */
+export const HINT_IDS = new Set([
+  0xfaff49e8, 0xbae953fd, 0xb9e9526a, 0xb7e94f44, 0x5737116, 0xaaac7fcc,
+  0x12cc95d2, 0x17cc9db1, 0x244f2e50, 0x284f349c, 0x29e3f28c, 0x4c302762, 0x7db019f8, 0x81c2b733, 0xb7e710ad, 0xbd95f2d1, 0xf3814a16,
+]);
+export const HINT_NAMES = new Set([
+  0x8eb35940, 0x9a74374e, 0x846a002c, 0x788ece84, 0x57ea591f, 0x85cfa2f9,
+  0x7692356c, 0x3ace3657,
+  0x141d6071, 0x28f4f0a0, 0x99bacf9c, 0x9ef1bca9, 0xbdb9b9b2, 0xbf758862, 0xbf9bc3b0, 0xcee73694, 0xf6fafe3a,
+]);
+
+/** An entry's id: in its link on a plain page, in the address of its picture in the popup. */
+function entryId(entry: Element): string | undefined {
+  const link = entry.querySelector('a[href*="/l/"]')?.getAttribute('href');
+  if (link) return /\/l\/([^/?#]+)/.exec(link)?.[1];
+  return /\/(?:gta6-)?([^/]+)\.\w+$/.exec(entry.querySelector('a.pop-shot')?.getAttribute('href') ?? '')?.[1];
+}
+
+function hints(entry: Element): boolean {
+  const id = entryId(entry);
+  if (id && HINT_IDS.has(hash(id))) return true;
+  const name = entry.querySelector(entry.matches('.pop') ? 'h3' : 'bdi')?.textContent?.trim();
+  if (!name) return false;
+  // A result's small line: "type, district", and "found" after them.
+  const where = entry.matches('.result') ? entry.querySelector('small')?.textContent?.split(', ').slice(0, 2).join(', ') : '';
+  return HINT_NAMES.has(hash(name)) || HINT_NAMES.has(hash(`${name}|${where}`));
+}
 
 /** The categories in the site's sidebar: each row has the category's key, icon and label. */
 const CATEGORY = 'label.kind';
@@ -59,6 +94,7 @@ function isLabel(entry: Element): boolean {
 }
 
 function coveredWhole(entry: Element, show: SiteShow): boolean {
+  if (hints(entry)) return true;
   if (isLabel(entry)) return false;
   // The quick search also lists what can be done ("Help"), with a sign instead of a picture.
   if (entry.querySelector('.palette-glyph')) return false;
@@ -166,7 +202,8 @@ function judgeEntryPage(doc: Document, show: SiteShow, cover: CoverEntry): void 
   const link = page.querySelector('.crumb a[href*="/c/"]')?.getAttribute('href');
   const slug = link ? /\/c\/([^/]+)/.exec(link)?.[1] : undefined;
   const kind = slug ? pageKind(slug) : undefined;
-  const whole = !slug || (!!kind && covers(kind, show));
+  const id = /\/l\/([^/]+)/.exec(doc.location?.pathname ?? '')?.[1] ?? '';
+  const whole = !slug || (!!kind && covers(kind, show)) || HINT_IDS.has(hash(id)) || HINT_NAMES.has(hash(page.querySelector('h1')?.textContent?.trim() ?? ''));
   if (whole && !retitled.has(doc)) {
     retitled.add(doc);
     doc.title = PLAIN_TITLE;
@@ -180,6 +217,8 @@ function judgeEntryPage(doc: Document, show: SiteShow, cover: CoverEntry): void 
 export function judgeEntries(root: Document | Element, show: SiteShow, cover: CoverEntry): void {
   const doc = root.nodeType === 9 ? (root as Document) : (root as Element).ownerDocument;
   if (ENTRY_PAGE.test(doc.location?.pathname ?? '')) return judgeEntryPage(doc, show, cover);
+  // The quick search repeats the open entry's name as the label of its first group, for screen readers.
+  doc.querySelector('.palette-place + .result-group')?.removeAttribute('aria-label');
   const found = new Set<Element>(root.querySelectorAll(ENTRY));
   // A change inside an entry (its words filled in later) judges the whole entry.
   if (root.nodeType === 1) {
@@ -192,7 +231,7 @@ export function judgeEntries(root: Document | Element, show: SiteShow, cover: Co
         // A whole list of a covered category gets one cover, not one a line (some hold hundreds).
         const kind = listedKind(entry);
         const whole = !!kind && covers(kind, show);
-        cover(whole ? entry.parentElement! : entry, whole);
+        cover(whole ? entry.parentElement! : entry, whole || hints(entry));
       } else cover(entry, coveredWhole(entry, show));
     } catch (e) {
       // The rest are still judged; the error still reaches the browser.

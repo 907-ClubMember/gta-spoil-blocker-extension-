@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.31
+
+### Highlights
+
+- Fan map: a few more entries that hint at the story are now covered.
+- Fan map: the quick search no longer repeats the open entry above its results.
+
+### Fixes
+
+#### Fan map
+- Fan map: a few more entries that hint at the story are now covered.
+- Fan map: the quick search no longer repeats the open entry above its results.
+
 ## 0.1.30
 
 ### Highlights

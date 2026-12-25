@@ -479,6 +479,10 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
+    "v0_1_31": [
+      "Fan map: a few more entries that hint at the story are now covered.",
+      "Fan map: the quick search no longer repeats the open entry above its results."
+    ],
     "v0_1_30": [
       "Fan map: the quick search (Ctrl+K) now covers the same entries as the search in the side panel.",
       "A new spoiler list or a changed setting is now used right away on a page that is still loading.",
