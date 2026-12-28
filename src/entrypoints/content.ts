@@ -403,18 +403,25 @@ export default defineContentScript({
     // A restart (new list or settings) clears every cover and then waits for storage before scanning again; the browser can draw
     // in between, so hidden posts flashed into view (1-4 frames each hourly list update). Old covers are kept
     // as a hold until the new scan has run, then lifted: what the new scan hides is covered again by then.
+    let holding = false; // a cover is held now
+    const hold = (e: Element, mode: string) => { e.setAttribute('data-gsb-hold', mode); holding = true; };
     const holdCovers = () => {
       for (const r of [document, ...shadowRoots()]) {
-        r.querySelectorAll('[data-gsb]:not([data-gsb-peek])').forEach((e) => e.setAttribute('data-gsb-hold', e.getAttribute('data-gsb')!));
-        r.querySelectorAll('[data-gsb-under]').forEach((e) => e.setAttribute('data-gsb-hold', e.getAttribute('data-gsb-under')!));
+        r.querySelectorAll('[data-gsb]:not([data-gsb-peek])').forEach((e) => hold(e, e.getAttribute('data-gsb')!));
+        r.querySelectorAll('[data-gsb-under]').forEach((e) => hold(e, e.getAttribute('data-gsb-under')!));
       }
     };
     const releaseHold = () => {
+      const held = holding;
+      holding = false;
       for (const r of [document, ...shadowRoots()]) r.querySelectorAll('[data-gsb-hold]').forEach((e) => {
         e.removeAttribute('data-gsb-hold');
         // Not covered again by the new scan: an inline filter taken off it while covered goes back.
         if (!e.hasAttribute('data-gsb')) giveBackFilter(e);
       });
+      // Odd markup that throws here must not keep the rest of this start from running (as with the first read).
+      try { scanner?.holdLifted(); } catch (e) { console.warn('Spoiler Blocker: the look after a restart failed', (e as Error)?.name); }
+      if (held) tellCount(); // with what is covered only now
       syncReaders(document);
     };
 
@@ -673,6 +680,7 @@ export default defineContentScript({
       const readable = readableNames(list.terms, s, DEFAULT_SETTINGS, dark);
       const sc = new Scanner(document, matcher, { readableNames: readable, nearEntries: nearEntries(list.terms, readable), articleRelax: articleRelaxed(s, DEFAULT_SETTINGS, dark), onShadowRoot: (r) => { observer?.observe(r, watchOpts); r.addEventListener('beforetoggle', onToggle, true); toggleRoots.add(r); }, hideMode: s.hideMode, blur: s.blur, showReason: s.showReason, debugWhy: DEBUG_WHY && s.debugWhy, revealMode: s.revealMode, keepRevealed: keptReveals, shownThreads, offParts: offSelector(host, s.parts), pauseVideo: s.pauseVideo, muteAudio: s.muteAudio, pictures: pics.values, gifs: site?.gifs, hideReplies: s.hideReplies, containers: site?.containers, gameMap: rule?.entries, contextBlocks: site?.contextBlocks, contextPath: site?.contextPath, strictBlocks: site?.strictBlocks, threadStrictBlocks: site?.threadStrictBlocks, panels: site?.panels, cardCap: site?.cardCap, playerCards: site?.playerCards, keepParts: site?.keepParts, subCards: site?.subCards, panelSplit: site?.panelSplit, splitCards: site?.splitCards, chat: site?.chat, chatLines: site?.chatLines, threads: site?.threads, replies: site?.replies, thumbs: site?.thumbs, postMaker: site?.postMaker, allowTrailers: s.allowTrailers, allowStores: s.allowStores, primaryPost: site?.primaryPost, picLinks: site?.picLinks, viewers: site?.viewers, mediaPostPictures: site?.mediaPostPictures, coverParts: site?.coverParts, strongOnly: site?.strongOnly, apart: rule?.apart /* kept when the site rule went stale: its parts use stable hooks, not the post cards */, replyAreas: site?.replyAreas, main: site?.main, threadKey: site?.threadKey, threadEnd: site?.threadEnd, names: site?.names, nameplates: site?.nameplates, people: site?.people, bio: site?.bio, keepClear: rule?.keepClear, keepClearNot: rule?.keepClearNot, liveMarks: rule?.liveMarks, playerLayers: rule?.playerLayers, feeds: rule?.feeds, staleTags: rule?.staleTags, embeds: site?.embeds, searchPath: rule?.searchPath, overCards: rule?.overCards, boxArt: rule?.boxArt, ownReplies: site?.ownReplies, ownRepliesOf: site?.ownRepliesOf, ownThreads: site?.ownThreads, siteChrome: (rule?.siteChromeStays ? rule : site)?.siteChrome, commentsInside: site?.commentsInside, slides: site?.slides, threadCards: site?.threadCards, mainBlock: site?.mainBlock, swallowClicks: site?.swallowClicks, videoLayers: site?.videoLayers, clickLayers: site?.clickLayers, accounts, ownPage: site?.ownPage, coverSource: { strictness: strictnessSource(saved, url, host), ownAccounts: accountKeys({ spoilerAccounts: false, blockedAccounts: s.blockedAccounts }), globalPictures: pics.global } });
       scanner = sc;
+      sc.holding = holding;
       // A title swapped before this start (the tab shows our label): the new scan reads the page's own one.
       if (isTop && shownTitle !== null && document.title === shownTitle) sc.setRealTitle(realTitle, shownTitle);
       // Our stylesheet or a cover mark removed by the page or another extension is put back, at most once a second.

@@ -4858,6 +4858,35 @@ export class Scanner {
     this.unlaid?.observe(el);
     this.unlaidSet.add(el);
   }
+  /** This scan started under the hold of a restart that had covers (content.ts sets it): only then is anything below looked at. */
+  holding = false;
+  /** No size because that hold (data-gsb-hold) takes it away. */
+  private heldAway(e: Element): boolean {
+    return this.holding && !e.getClientRects().length && !!this.closestAcross(e, '[data-gsb-hold]');
+  }
+  /** Background boxes and pictures too small in that state, and pictures covered in it, whose painted layer could not be measured (hideMedia): looked at once the hold is lifted. */
+  private underHold = new Set<Element>();
+  private coveredUnderHold = new Map<Element, (box: Element) => void>();
+  /** The hold is lifted: what it kept off the page has its size again, and nothing else would read it now. Before the browser draws; all sizes first, then the covers. */
+  holdLifted(): void {
+    if (!this.holding) return;
+    this.holding = false;
+    const view = this.doc.defaultView;
+    this.pass++;
+    const open = view ? [...this.underHold].filter((e) => e.isConnected && (e.tagName === 'IMG' || this.bgPicture(e, view))) : [];
+    const boxes = [...this.coveredUnderHold].filter(([e]) => e.isConnected).map(([e, again]) => [again, this.paintBox(e)] as const);
+    this.underHold.clear();
+    this.coveredUnderHold.clear();
+    for (const [again, box] of boxes) again(box);
+    for (const e of open) {
+      // One with no size yet stays watched for it.
+      if (e.getClientRects().length && this.sizeOf(e).w) {
+        this.unlaid?.unobserve(e);
+        this.unlaidSet.delete(e);
+      }
+      this.checkMedia(e);
+    }
+  }
   private quieted = new WeakSet<Element>();
 
   /**
@@ -4882,6 +4911,8 @@ export class Scanner {
   /** A picture still loading has no size yet, so the size-based rules skip it: look again once it has loaded. */
   private recheckOnLoad(el: Element): void {
     if (el.tagName !== 'IMG') return;
+    // Loaded or not: a picture still loading had a cover by the size the page's CSS gives it.
+    if (this.heldAway(el) && !this.bigMedia(el)) this.underHold.add(el);
     // A loaded picture with no layout yet (Bluesky mounts a post page hidden and shows it a moment later): no load is coming, and showing it
     // changes nothing the page watcher sees, so it is looked at again once it has a size. Only one declined by its size now.
     if ((el as HTMLImageElement).complete) {
@@ -5172,13 +5203,14 @@ export class Scanner {
     if (box !== el && el.tagName === 'VIDEO' && !this.hidden.has(box) && !this.revealed.has(box)) { box = el; this.hide(el, res, why, at); }
     this.pausedWhileCovered(box);
     if (box !== el || (el.tagName !== 'IMG' && el.tagName !== 'VIDEO')) return;
-    const again = () => {
+    const again = (measured?: Element) => {
       if (!el.isConnected || !this.hidden.has(el) || this.revealed.has(el) || el.getAttribute('data-gsb-why') !== why) return;
-      const later = this.paintBox(el);
+      const later = measured ?? this.paintBox(el);
       if (later !== el) { this.hide(later, res, why, at); this.pausedWhileCovered(later); } else this.pausedWhileCovered(el);
     };
-    setTimeout(again, 1500);
-    el.addEventListener(el.tagName === 'VIDEO' ? 'loadeddata' : 'load', again, { once: true });
+    if (this.heldAway(el)) this.coveredUnderHold.set(el, again);
+    setTimeout(() => again(), 1500);
+    el.addEventListener(el.tagName === 'VIDEO' ? 'loadeddata' : 'load', () => again(), { once: true });
   }
 
   /** A video, or a picture wide enough to show something. Avatars, icons and emoji fall under the size. */
@@ -5265,7 +5297,13 @@ export class Scanner {
       // painted with a picture is watched for its first size and looked at then (unlaid). A post that is laid out is read as before.
       const later = !!this.unlaid && !scope.getClientRects().length;
       for (const e of [scope, ...scope.querySelectorAll('*')]) {
-        if (later) { if (this.bgPicture(e, view, false)) this.watchUnlaid(e); continue; }
+        const held = this.heldAway(e);
+        if (later || held) {
+          if (!this.bgPicture(e, view, false)) continue;
+          if (held) this.underHold.add(e);
+          if (later) this.watchUnlaid(e);
+          continue;
+        }
         if (this.bgPicture(e, view)) found.push(e);
       }
       out.push(...found);
@@ -7786,6 +7824,8 @@ export class Scanner {
     this.sizes?.disconnect();
     this.unlaid?.disconnect();
     this.unlaidSet.clear();
+    this.underHold.clear();
+    this.coveredUnderHold.clear();
     if (this.refitOn) this.doc.removeEventListener('scroll', this.onScroll, { capture: true });
     this.refitOn = false;
     this.barOver.clear();

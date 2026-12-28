@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.32
+
+### Highlights
+
+- With "Shrink it to one line", "Remove it" or Total blackout, some covered pictures came back after a list update or a changed setting. They now stay covered.
+
+### Fixes
+
+#### All sites
+- With "Shrink it to one line", "Remove it" or Total blackout, some covered pictures came back after a list update or a changed setting. They now stay covered.
+
 ## 0.1.31
 
 ### Highlights
