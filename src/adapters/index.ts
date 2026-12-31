@@ -1,4 +1,4 @@
-import { ENTRY } from '../content/site-entries';
+import { ENTRY, MAP_HOST } from '../content/site-entries';
 import { hostMatches } from '../settings';
 import { GOOGLE_HOSTS } from './official';
 
@@ -241,7 +241,7 @@ export const ADAPTERS: Adapter[] = [
   {
     name: 'GTA 6 fan map',
     // The site's own address; the old one (fbritoferreira.github.io/gta6/) now only sends people there.
-    hosts: ['gta6.fbritoferreira.com'],
+    hosts: [MAP_HOST],
     containers: ENTRY,
     entries: true,
   },

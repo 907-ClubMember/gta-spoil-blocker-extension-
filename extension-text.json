@@ -479,6 +479,10 @@
       "Right-click a word or link and choose Never hide this.",
       "Fixes for Instagram, Reddit, Facebook, X, Gmail, Discord, Google and YouTube."
     ],
+    "v0_1_33": [
+      "Fan map: descriptions and pictures are now covered by default. In an entry, \"Show\" opens both.",
+      "On sites that fade in changes to their pages, covers now appear at once."
+    ],
     "v0_1_32": [
       "With \"Shrink it to one line\", \"Remove it\" or Total blackout, some covered pictures came back after a list update or a changed setting. They now stay covered."
     ],
@@ -1012,6 +1016,7 @@
       "one": "1 item hidden on this page.",
       "many": "{count} items hidden on this page."
     },
+    "stillStarting": "Spoiler Blocker is still starting, so map entries are hidden. Please reload the page.",
     "removedHere": "Spoiler Blocker removed {count} items here · Show",
     "revealAll": "Show everything hidden on this page",
     "safeWhy": {

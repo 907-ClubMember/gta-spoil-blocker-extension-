@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.33
+
+### Highlights
+
+- Fan map: descriptions and pictures are now covered by default. In an entry, "Show" opens both.
+- On sites that fade in changes to their pages, covers now appear at once.
+
+### Fixes
+
+#### All sites
+- On sites that fade in changes to their pages, covers now appear at once.
+
+#### Fan map
+- Fan map: descriptions and pictures are now covered by default. In an entry, "Show" opens both.
+
 ## 0.1.32
 
 ### Highlights

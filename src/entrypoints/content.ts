@@ -6,7 +6,7 @@ import { activeList, builtinList } from '../list/store';
 import { CATEGORIES, type SpoilerList } from '../types';
 import { shapeTerms } from '../levels';
 import { adapterFor } from '../adapters';
-import { siteTerms, watchEntries } from '../content/site-entries';
+import { MAP_HOST, holdEntries, siteTerms, watchEntries } from '../content/site-entries';
 import { staleRule } from '../adapters/stale';
 import { BLACKOUT_WORDS, DEFAULT_SETTINGS, timerNextChange, addressChange, blackoutNextChange, blackoutOn, isSuspended, listVerdict, loadSettings, picturesFor, settingsChangedSince, settingsForUrl, siteDecisionKey, strictnessSource, type ListVerdict, type Settings } from '../settings';
 import { isSearchPage, offSelector } from '../adapters/parts';
@@ -528,6 +528,8 @@ export default defineContentScript({
       stop(listUpdate, settingsSaved);
       reported = undefined; // a restart tells the background again, so no stale answer survives
       const mine = ++generation;
+      // One plain comparison: a look through all site rules here, before anything is read, made very big pages elsewhere slow to cover twice as often.
+      const release = location.hostname.endsWith(MAP_HOST) ? holdEntries(document) : undefined;
       try {
         await restart(mine);
       } catch (e) {
@@ -539,6 +541,7 @@ export default defineContentScript({
           await restart(mine, goodList ?? builtinList()).catch((again) => console.warn('Spoiler Blocker: the fallback start failed too', (again as Error)?.name));
         }
       } finally {
+        release?.();
         // A start overtaken by a newer one leaves the hold to it; otherwise every way out (paused, Safe page, scanned) lifts it,
         // except an arrival on the own releases pages without a reload (keepHold).
         if (mine === generation && !keepHold) {
@@ -702,7 +705,7 @@ export default defineContentScript({
       }
       // The fan map's entries: covered by category or by their words, each as it appears ("pictures only" covers no words, nor the tab's title).
       if (rule?.entries && !pics.values.thumbsOnly) {
-        const stopEntries = watchEntries(document, s.mapShow, (el, byKind) => { if (scanner === sc) sc.coverEntry(el, byKind, undefined, true); });
+        const stopEntries = watchEntries(document, s.mapShow, (el, byKind, words) => { if (scanner === sc) sc.coverEntry(el, byKind, words, true); }, (el) => { if (scanner === sc) sc.reveal(el); });
         const rest = untop;
         untop = () => { stopEntries(); rest?.(); };
       }

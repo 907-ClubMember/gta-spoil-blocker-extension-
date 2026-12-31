@@ -375,6 +375,9 @@ const BLUR_CSS: Record<BlurStrength, string> = {
   solid: 'filter:brightness(0)!important;box-shadow:inset 0 0 0 100000px #000', // a plain dark box: black text on a clear background would stay readable without its own fill. A shadow, so that peeking can lift it and leave the site's own background alone
 };
 
+/** In every rule that hides: a page's own `transition: all .3s` would else fade the cover in (or, for a box taken away, let it wait). */
+const NOW = 'transition:none!important;';
+
 /** A held label shows its element and what is in it, except a reply inside it that is hidden on its own. */
 const PEEK = '[data-gsb-peek]'.repeat(4);
 /**
@@ -415,21 +418,21 @@ const layersCss = (pl: PlayerLayers | undefined, blur: BlurStrength): string => 
     const on = `:is([data-gsb="${m}"]:not([data-gsb-peek]),[data-gsb-hold="${m}"])`;
     return `:is(${pl.player}):is(:has(video${on}),:has(${on} video)) :is(${pl.layers})${m === 'blur' ? BOOST : ''}{${css}}`;
   };
-  return `${rule('blur', `${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;pointer-events:none!important`)}
-${rule('collapse', 'display:none!important')}
-${rule('remove', 'display:none!important')}
-${pl.preview ? `${pl.preview.split(',').map((p) => `html[${HOVER_ATTR}] ${p.trim()}`).join(',')}{visibility:hidden!important}` : ''}
+  return `${rule('blur', `${NOW}${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;pointer-events:none!important`)}
+${rule('collapse', `${NOW}display:none!important`)}
+${rule('remove', `${NOW}display:none!important`)}
+${pl.preview ? `${pl.preview.split(',').map((p) => `html[${HOVER_ATTR}] ${p.trim()}`).join(',')}{${NOW}visibility:hidden!important;opacity:0!important}` : ''}
 `;
 };
 
 export const cssFor = (blur: BlurStrength = 'medium', layers?: PlayerLayers): string => `
 /* A covered nameplate (an inline author link, see checkNameplate) is collapsed: its short label stands in the line where the name was. */
 .gsb-bar[data-gsb-name]{display:inline-block!important;margin:0 2px!important;max-width:14em;vertical-align:baseline}
-:is(${COVERS('blur')})${BOOST}{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
+:is(${COVERS('blur')})${BOOST}{${NOW}${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
 /* Nothing inside a blurred cover takes a click (a player's own buttons set pointer-events:auto); the label is a sibling. No pointer also
    means no hover tooltip (a title with the name): the same under a comment covered own-content-only, its wrappers' children, and a covered main post. */
 [data-gsb="blur"]:not([data-gsb-own],[data-gsb-keep]) *,[data-gsb="blur"][data-gsb-own]>:not([data-gsb-in],.gsb-bar) *,[data-gsb-in="blur"]>:not([data-gsb-in],.gsb-bar) *,[data-gsb-under="blur"] *,[data-gsb-hold="blur"] *,[data-gsb="blur"][data-gsb-keep]>:not([data-gsb-kept],[data-gsb-via]) *,[data-gsb="blur"][data-gsb-keep] [data-gsb-via]>:not([data-gsb-kept],[data-gsb-via]) *{pointer-events:none!important}
-${COVERS('collapse')},${COVERS('remove')}{display:none!important}
+${COVERS('collapse')},${COVERS('remove')}{${NOW}display:none!important}
 .gsb-bar{all:initial;display:block;flex:none;align-self:flex-start;min-width:max-content;position:relative;z-index:2147483647;box-sizing:border-box;margin:6px 0 2px;padding:3px 10px;font:500 12px/1.4 system-ui,sans-serif;
  color:#fff;background:#23262a;border:0;border-radius:999px;cursor:pointer;text-align:left;user-select:none}
 .gsb-bar:hover{background:#3a3f45}
@@ -455,12 +458,12 @@ ${layersCss(layers, blur)}
    show its bar, nothing else. The bar is a top-layer box of its own (a filter on the element would blur a child). */
 /* The element itself is hidden (visibility): a reader gets neither its name (aria-labelledby to its own words) nor words put straight
    into it, which no mark can reach. Blurred, what it holds is still drawn under its blur (hidden from readers by syncReaders). */
-[${TOP_ATTR}]{visibility:hidden!important}
+[${TOP_ATTR}]{${NOW}visibility:hidden!important}
 [${TOP_ATTR}="blur"]>*{visibility:visible!important}
-[${TOP_ATTR}="blur"]${BOOST}{${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
+[${TOP_ATTR}="blur"]${BOOST}{${NOW}${BLUR_CSS[blur]}!important;clip-path:inset(0)!important;user-select:none!important;pointer-events:none!important}
 ${`[${TOP_HOLD}="collapse"]`.repeat(4)},${`[${TOP_HOLD}="remove"]`.repeat(4)}{display:block!important;position:fixed!important;left:0!important;top:0!important;width:0!important;height:0!important;min-width:0!important;min-height:0!important;margin:0!important;padding:0!important;border:0!important;overflow:hidden!important;visibility:hidden!important;contain:strict!important}
 :is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"]){min-width:16em!important;min-height:3em!important}
-:is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"])>:not(.gsb-top){display:none!important}
+:is([${TOP_ATTR}="collapse"],[${TOP_ATTR}="remove"])>:not(.gsb-top){${NOW}display:none!important}
 /* A bar of a cover inside it (its own words covered on their own) is blurred with it: one bar shows, the top-layer one. */
 [${TOP_ATTR}] .gsb-bar:not(.gsb-top){visibility:hidden!important}
 ${'.gsb-bar.gsb-top'.repeat(3)}${BOOST}{position:fixed!important;margin:0!important;pointer-events:auto!important;filter:none!important;visibility:visible!important}
